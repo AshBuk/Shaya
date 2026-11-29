@@ -82,6 +82,8 @@ struct MeetingList {
     container: GtkBox,
     state: Rc<RefCell<AppState>>,
     operations: Operations,
+    /// Why a row button did nothing. The rows it belongs to go with the next rebuild.
+    notice: Label,
 }
 
 /// Build the meetings view
@@ -96,11 +98,17 @@ pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
         container: GtkBox::new(Orientation::Vertical, 0),
         state,
         operations: Operations::default(),
+        notice: Label::new(None),
     };
     list.container.set_vexpand(true);
+    list.notice.add_css_class("dim-label");
+    list.notice.set_margin_start(12);
+    list.notice.set_margin_end(12);
+    list.notice.set_visible(false);
 
     let controls = build_controls(&recorder, &list);
     vbox.append(&controls);
+    vbox.append(&list.notice);
     vbox.append(&list.container);
 
     list.rebuild();
@@ -273,8 +281,14 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
 }
 
 impl MeetingList {
+    fn show_notice(&self, text: &str) {
+        self.notice.set_text(text);
+        self.notice.set_visible(true);
+    }
+
     /// Rebuild the rows from the files and the running operations.
     fn rebuild(&self) {
+        self.notice.set_visible(false);
         let container = &self.container;
         while let Some(child) = container.first_child() {
             container.remove(&child);
@@ -481,7 +495,7 @@ fn build_transcription_controls(
         let meeting_id = meeting.id.clone();
         let list_c = list.clone();
 
-        transcribe_btn.connect_clicked(move |btn| {
+        transcribe_btn.connect_clicked(move |_| {
             let (stt_provider, stt_key, stt_model) = {
                 let s = list_c.state.borrow();
                 (
@@ -491,8 +505,7 @@ fn build_transcription_controls(
                 )
             };
             if stt_key.is_empty() {
-                btn.set_tooltip_text(Some("Set STT API key in Settings first"));
-                return;
+                return list_c.show_notice("Set STT API key in Settings first");
             }
             let Some(running) = list_c
                 .operations
@@ -531,11 +544,10 @@ fn build_transcription_controls(
         let meeting_id = meeting.id.clone();
         let list_c = list.clone();
 
-        analyze_btn.connect_clicked(move |btn| {
+        analyze_btn.connect_clicked(move |_| {
             let route = list_c.state.borrow().settings.chat_route(false);
             if let Some(missing) = route.missing() {
-                btn.set_tooltip_text(Some(missing));
-                return;
+                return list_c.show_notice(missing);
             }
             let Some(running) = list_c.operations.start(&meeting_id, Operation::Analysis) else {
                 return;
