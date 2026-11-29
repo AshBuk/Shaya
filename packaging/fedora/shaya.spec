@@ -9,7 +9,7 @@
 %global app_id io.github.ashbuk.shaya
 
 Name:           shaya
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Native AI assistant for Linux, built with Rust and GTK4
 SourceLicense:  Apache-2.0
@@ -86,5 +86,8 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xm
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 
 %changelog
+* Sun Nov 29 2026 Asher Buk <AshBuk@users.noreply.github.com> - 0.1.1-1
+- Chat replies render Markdown with clickable links
+
 * Tue Nov 24 2026 Asher Buk <AshBuk@users.noreply.github.com> - 0.1.0-1
 - First release: AI chat overlay for Linux with cloud or local models

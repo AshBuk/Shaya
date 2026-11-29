@@ -1,6 +1,6 @@
 [package]
 name = "shaya"
-version = "0.1.0"
+version = "0.1.1"
 description = "Native AI assistant for Linux, built with Rust and GTK4."
 authors = ["Asher Buk"]
 license = "Apache-2.0"
