@@ -61,6 +61,14 @@ pub fn run() -> anyhow::Result<()> {
             });
             glib::ControlFlow::Continue
         });
+        // A logout or `kill` ends the app the way Quit does, so pending changes are saved.
+        for signal in [nix::libc::SIGTERM, nix::libc::SIGINT] {
+            let app = app.clone();
+            glib::unix_signal_add_local(signal, move || {
+                app.quit();
+                glib::ControlFlow::Continue
+            });
+        }
     }
 
     let exit_code = app.run();
@@ -112,8 +120,15 @@ fn build_ui(app: &adw::Application, state: Rc<RefCell<AppState>>) {
     main_box.add_css_class("shaya-surface");
     main_box.set_overflow(gtk4::Overflow::Hidden);
 
+    // Quit leaves the main loop at once, before a pending save would fire.
+    let autosave = views::settings::Autosave::new(state.clone());
+    app.connect_shutdown({
+        let autosave = autosave.clone();
+        move |_| autosave.flush()
+    });
+
     // Create ViewStack first (needed by header for navigation)
-    let (stack, chat_shared) = build_view_stack(state.clone());
+    let (stack, chat_shared) = build_view_stack(state.clone(), autosave);
 
     // Header bar: inside the overlay panel, or the titlebar of a normal window
     let header = header::build(&window, &stack, state.clone(), overlay_mode);
@@ -171,6 +186,7 @@ fn install_window_actions(app: &adw::Application, window: &ApplicationWindow) {
 /// every navigation shows (see `header::sections`).
 fn build_view_stack(
     state: Rc<RefCell<AppState>>,
+    autosave: views::settings::Autosave,
 ) -> (adw::ViewStack, views::chat::ChatSharedState) {
     let stack = adw::ViewStack::new();
     stack.set_vexpand(true);
@@ -191,8 +207,7 @@ fn build_view_stack(
         "media-record-symbolic",
     );
 
-    // History needs the transcript to refresh it
-    let history = views::history::build(state.clone(), &stack, &chat_shared.transcript);
+    let history = views::history::build(state.clone(), &stack);
     add(
         history.upcast_ref(),
         "history",
@@ -216,7 +231,7 @@ fn build_view_stack(
         "text-x-generic-symbolic",
     );
 
-    let settings = views::settings::build(state.clone());
+    let settings = views::settings::build(state.clone(), autosave);
     add(
         settings.upcast_ref(),
         "settings",

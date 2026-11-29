@@ -276,14 +276,14 @@ pub fn send_message(ctx: &ChatContext) {
         })
         .await;
 
+        // The chat was cleared or replaced while waiting, and the reply belongs to no
+        // open chat. The button and the status are the new chat's now.
+        let Some(result) = result else {
+            return;
+        };
         ctx_c.send_btn.set_sensitive(true);
         let failure = match result {
-            // The chat was cleared or replaced while waiting: the reply belongs to no open chat.
-            None => {
-                ctx_c.status.clear();
-                return;
-            }
-            Some(Ok(response)) => {
+            Ok(response) => {
                 ctx_c.state.borrow_mut().current_messages.push(Message {
                     role: Role::Assistant,
                     content: response,
@@ -293,7 +293,7 @@ pub fn send_message(ctx: &ChatContext) {
                 ctx_c.status.clear();
                 return;
             }
-            Some(Err(e)) => format!("{e:#}"),
+            Err(e) => format!("{e:#}"),
         };
 
         tracing::error!("API error: {}", failure);
