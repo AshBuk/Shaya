@@ -23,22 +23,47 @@ use std::time::Duration;
 const CUSTOM_MODEL: &str = "Custom ID";
 const VISION_HINT: &str = "Vision models marked with 👁\u{fe0f}";
 
-type Debounce = Rc<Cell<Option<glib::SourceId>>>;
+/// Saves settings shortly after the last change, so a burst of edits (typing an
+/// API key) writes the file once.
+#[derive(Clone)]
+pub struct Autosave {
+    state: Rc<RefCell<AppState>>,
+    timer: Rc<Cell<Option<glib::SourceId>>>,
+}
 
-/// Schedule a debounced save: cancels any pending timer and arms a new 500ms one.
-fn schedule_autosave(debounce: &Debounce, state: &Rc<RefCell<AppState>>) {
-    if let Some(id) = debounce.take() {
-        id.remove();
+impl Autosave {
+    pub fn new(state: Rc<RefCell<AppState>>) -> Self {
+        Self {
+            state,
+            timer: Rc::default(),
+        }
     }
-    let state_save = state.clone();
-    let debounce_reset = debounce.clone();
-    let source_id = glib::timeout_add_local_once(Duration::from_millis(500), move || {
-        debounce_reset.set(None);
-        if let Err(e) = state_save.borrow().save() {
+
+    fn schedule(&self) {
+        if let Some(id) = self.timer.take() {
+            id.remove();
+        }
+        let autosave = self.clone();
+        let id = glib::timeout_add_local_once(Duration::from_millis(500), move || {
+            autosave.timer.set(None);
+            autosave.save();
+        });
+        self.timer.set(Some(id));
+    }
+
+    /// Write a pending change now. Runs at exit, where the timer would never fire.
+    pub fn flush(&self) {
+        if let Some(id) = self.timer.take() {
+            id.remove();
+            self.save();
+        }
+    }
+
+    fn save(&self) {
+        if let Err(e) = self.state.borrow().save() {
             tracing::error!("Failed to auto-save settings: {}", e);
         }
-    });
-    debounce.set(Some(source_id));
+    }
 }
 
 /// Model list plus an editable ID, for models the built-in catalog does not have.
@@ -172,7 +197,7 @@ struct ServerRows {
 
 impl ServerRows {
     /// Show the rows for `provider` and offer its models: a server is asked for its own.
-    fn show(&self, state: &Rc<RefCell<AppState>>, debounce: &Debounce) {
+    fn show(&self, state: &Rc<RefCell<AppState>>, autosave: &Autosave) {
         let settings = &state.borrow().settings;
         let server = settings.provider == AiProvider::OpenAICompatible;
         self.base_url.set_visible(server);
@@ -186,14 +211,14 @@ impl ServerRows {
         self.model
             .show(llm_choices(settings.provider), settings.active_model());
         if server {
-            self.load_models(state, debounce);
+            self.load_models(state, autosave);
         } else {
             self.model.list.set_subtitle(VISION_HINT);
         }
     }
 
     /// Ask the server for its models. A reply for a URL that is no longer set is dropped.
-    fn load_models(&self, state: &Rc<RefCell<AppState>>, debounce: &Debounce) {
+    fn load_models(&self, state: &Rc<RefCell<AppState>>, autosave: &Autosave) {
         let (base_url, api_key) = {
             let settings = &state.borrow().settings;
             (
@@ -207,7 +232,7 @@ impl ServerRows {
 
         let rows = self.clone();
         let state = state.clone();
-        let debounce = debounce.clone();
+        let autosave = autosave.clone();
         glib::spawn_future_local(async move {
             let url = base_url.clone();
             let result = gio::spawn_blocking(move || list_models(&url, &api_key)).await;
@@ -242,7 +267,7 @@ impl ServerRows {
             } else {
                 let first = ids[0].clone();
                 state.borrow_mut().settings.compatible_model = first.clone();
-                schedule_autosave(&debounce, &state);
+                autosave.schedule();
                 first
             };
             rows.model.show_served(ids, &current);
@@ -251,13 +276,9 @@ impl ServerRows {
 }
 
 /// Build the settings view
-pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
+pub fn build(state: Rc<RefCell<AppState>>, autosave: Autosave) -> GtkBox {
     let vbox = GtkBox::new(gtk4::Orientation::Vertical, 0);
     let page = adw::PreferencesPage::new();
-
-    // Shared debounce timer — all setting changes funnel through this one timer,
-    // so a burst of edits (e.g. typing an API key) produces only one disk write.
-    let save_debounce: Debounce = Rc::default();
 
     // Guard flag to prevent recursive updates when switching provider
     let updating = Rc::new(Cell::new(false));
@@ -306,28 +327,28 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
         vision: vision_row.clone(),
         model: model_picker.clone(),
     };
-    server_rows.show(&state, &save_debounce);
+    server_rows.show(&state, &autosave);
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     base_url_row.connect_changed(move |row| {
         state_c.borrow_mut().settings.compatible_base_url = row.text().trim().to_string();
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     // Applying the URL or the key asks the server for its models again.
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let rows_c = server_rows.clone();
     base_url_row.connect_apply(move |_| rows_c.load_models(&state_c, &debounce));
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let rows_c = server_rows.clone();
     api_key_row.connect_apply(move |_| rows_c.load_models(&state_c, &debounce));
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let updating_c = updating.clone();
     api_key_row.connect_changed(move |row| {
         if updating_c.get() {
@@ -337,29 +358,29 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
             .borrow_mut()
             .settings
             .set_active_api_key(row.text().to_string());
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     model_picker.connect_changed(move |id| {
         state_c
             .borrow_mut()
             .settings
             .set_active_model(id.to_string());
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     vision_row.connect_active_notify(move |row| {
         state_c.borrow_mut().settings.compatible_vision = row.is_active();
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     // Wire provider selector to update API key + model dynamically
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let updating_c = updating.clone();
     provider_row.connect_selected_notify(move |row| {
         let idx = row.selected() as usize;
@@ -373,7 +394,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
         server_rows.show(&state_c, &debounce);
         updating_c.set(false);
 
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     page.add(&ai_group);
@@ -405,14 +426,14 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     );
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     vision_picker.connect_changed(move |id| {
         state_c.borrow_mut().settings.vision_fallback_model = id.to_string();
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let vision_picker_c = vision_picker.clone();
     vision_provider_row.connect_selected_notify(move |row| {
         let idx = row.selected() as usize;
@@ -424,7 +445,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
             state.settings.vision_fallback_model = model.to_string();
         }
         vision_picker_c.show(vision_choices(provider), model);
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     page.add(&vision_group);
@@ -454,7 +475,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     stt_key_row.set_text(state.borrow().settings.active_stt_key());
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let stt_updating_c = stt_updating.clone();
     stt_key_row.connect_changed(move |row| {
         if stt_updating_c.get() {
@@ -464,7 +485,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
             .borrow_mut()
             .settings
             .set_active_stt_key(row.text().to_string());
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
     stt_group.add(&stt_key_row);
 
@@ -476,13 +497,13 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     );
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     stt_model_picker.connect_changed(move |id| {
         state_c
             .borrow_mut()
             .settings
             .set_active_stt_model(id.to_string());
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     page.add(&stt_group);
@@ -508,12 +529,12 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     chunk_scale.set_format_value_func(|_, value| format!("{:.0}s", value));
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     chunk_scale.connect_value_changed(move |scale| {
         let mut state = state_c.borrow_mut();
         let value = scale.value().round() as u64;
         state.settings.live_chunk_secs = value.clamp(LIVE_CHUNK_MIN_SECS, LIVE_CHUNK_MAX_SECS);
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
     chunk_row.add_suffix(&chunk_scale);
     chunk_row.set_activatable_widget(Some(&chunk_scale));
@@ -521,7 +542,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
 
     // Wire STT provider selector after chunk controls exist.
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     let stt_key_c = stt_key_row.clone();
     let stt_model_c = stt_model_picker.clone();
     let stt_updating_c = stt_updating.clone();
@@ -541,7 +562,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
         );
         stt_updating_c.set(false);
 
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     let auto_suggest_row = adw::SwitchRow::new();
@@ -550,10 +571,10 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     auto_suggest_row.set_active(state.borrow().settings.live_auto_suggest);
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     auto_suggest_row.connect_active_notify(move |row| {
         state_c.borrow_mut().settings.live_auto_suggest = row.is_active();
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
     live_group.add(&auto_suggest_row);
 
@@ -563,10 +584,10 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     debug_row.set_active(state.borrow().settings.live_debug_transcript);
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     debug_row.connect_active_notify(move |row| {
         state_c.borrow_mut().settings.live_debug_transcript = row.is_active();
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
     live_group.add(&debug_row);
 
@@ -582,7 +603,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     dark_mode_row.set_active(state.borrow().settings.dark_mode);
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     dark_mode_row.connect_active_notify(move |row| {
         let is_dark = row.is_active();
         state_c.borrow_mut().settings.dark_mode = is_dark;
@@ -597,7 +618,7 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
             });
         }
         crate::ui::theme::apply(is_dark, state_c.borrow().settings.window_opacity);
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     appearance_group.add(&dark_mode_row);
@@ -616,12 +637,12 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     opacity_scale.set_format_value_func(|_, value| format!("{:.0}%", value * 100.0));
 
     let state_c = state.clone();
-    let debounce = save_debounce.clone();
+    let debounce = autosave.clone();
     opacity_scale.connect_value_changed(move |scale| {
         let opacity = scale.value();
         state_c.borrow_mut().settings.window_opacity = opacity;
         crate::ui::theme::apply(state_c.borrow().settings.dark_mode, opacity);
-        schedule_autosave(&debounce, &state_c);
+        debounce.schedule();
     });
 
     opacity_row.add_suffix(&opacity_scale);
