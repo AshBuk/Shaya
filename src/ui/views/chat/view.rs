@@ -16,7 +16,7 @@ use super::transcript::Transcript;
 use super::{audio, live, markdown, messaging};
 use crate::core::audio::{AudioRecorder, ListenRecorder};
 use crate::core::models::display_name;
-use crate::core::state::{AppState, Role, Settings};
+use crate::core::state::{AppState, Message, Role, Settings};
 use gtk4::gio;
 use gtk4::prelude::*;
 use gtk4::{
@@ -33,7 +33,7 @@ const INPUT_MAX_HEIGHT: i32 = 132;
 /// Shared state for chat (passed explicitly between content and input builders)
 #[derive(Clone)]
 pub(crate) struct ChatSharedState {
-    pub(crate) transcript: Transcript,
+    transcript: Transcript,
     empty: EmptyState,
     status: StatusBar,
     transcript_label: Label,
@@ -247,7 +247,10 @@ pub fn build_input(
         let ctx = chat_ctx.clone();
         send_btn.connect_clicked(move |_| messaging::send_message(&ctx));
     }
-    connect_enter_to_send(&input, move || messaging::send_message(&chat_ctx));
+    {
+        let ctx = chat_ctx.clone();
+        connect_enter_to_send(&input, move || messaging::send_message(&ctx));
+    }
 
     let audio_btn = tool_button("audio-input-microphone-symbolic", "Record and transcribe");
     {
@@ -380,16 +383,31 @@ pub fn build_input(
         Box::new(move || save_to_history(&state, &status))
     });
     add_action("clear", {
-        let (state, transcript, attachment) =
-            (state.clone(), transcript.clone(), attachment.clone());
-        let buffer = buffer.clone();
-        Box::new(move || {
-            state.borrow_mut().replace_chat(Vec::new());
-            attachment.clear();
-            buffer.set_text("");
-            transcript.update(&state.borrow());
-        })
+        let ctx = chat_ctx.clone();
+        Box::new(move || open_chat(&ctx, Vec::new()))
     });
+    // History opens a saved conversation by its ID.
+    let open = gio::SimpleAction::new("open", Some(glib::VariantTy::STRING));
+    open.connect_activate({
+        let stack = stack.clone();
+        move |_, id| {
+            let Some(id) = id.and_then(|id| id.str()) else {
+                return;
+            };
+            let messages = chat_ctx
+                .state
+                .borrow()
+                .history
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.messages.clone());
+            if let Some(messages) = messages {
+                open_chat(&chat_ctx, messages);
+                stack.set_visible_child_name("chat");
+            }
+        }
+    });
+    actions.add_action(&open);
     window.insert_action_group("chat", Some(&actions));
 
     // Settings can change the model and the API key while the chat is away.
@@ -411,6 +429,18 @@ pub fn build_input(
     });
 
     vbox
+}
+
+/// Replace the open chat. The draft, the screenshot and the status belong to the
+/// old one, and a Retry left in the status would act on it.
+fn open_chat(ctx: &messaging::ChatContext, messages: Vec<Message>) {
+    ctx.state.borrow_mut().replace_chat(messages);
+    ctx.attachment.clear();
+    ctx.input.set_text("");
+    ctx.status.clear();
+    // A request for the old chat may still run; its result is dropped.
+    ctx.send_btn.set_sensitive(true);
+    ctx.transcript.update(&ctx.state.borrow());
 }
 
 fn save_to_history(state: &Rc<RefCell<AppState>>, status: &StatusBar) {

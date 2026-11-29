@@ -6,7 +6,6 @@
 
 //! History View - Past conversations
 
-use super::chat;
 use crate::core::state::AppState;
 use adw::prelude::*;
 use gtk4::{Box as GtkBox, Button, PolicyType, ScrolledWindow};
@@ -16,11 +15,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Build the history view
-pub fn build(
-    state: Rc<RefCell<AppState>>,
-    stack: &adw::ViewStack,
-    transcript: &chat::Transcript,
-) -> GtkBox {
+pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
     let vbox = GtkBox::new(gtk4::Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
@@ -29,16 +24,13 @@ pub fn build(
     content.set_vexpand(true);
     vbox.append(&content);
 
-    rebuild_content(&content, &state, stack, transcript);
+    rebuild_content(&content, &state);
 
     // Auto-refresh when view becomes visible
     let content_c = content.clone();
-    let state_c = state.clone();
-    let stack_c = stack.clone();
-    let transcript_c = transcript.clone();
     stack.connect_visible_child_name_notify(move |s| {
         if s.visible_child_name().as_deref() == Some("history") {
-            rebuild_content(&content_c, &state_c, &stack_c, &transcript_c);
+            rebuild_content(&content_c, &state);
         }
     });
 
@@ -46,12 +38,7 @@ pub fn build(
 }
 
 /// Rebuild history content (called on refresh)
-fn rebuild_content(
-    container: &GtkBox,
-    state: &Rc<RefCell<AppState>>,
-    stack: &adw::ViewStack,
-    transcript: &chat::Transcript,
-) {
+fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
     // Clear existing children
     while let Some(child) = container.first_child() {
         container.remove(&child);
@@ -103,8 +90,6 @@ fn rebuild_content(
                 let conv_id = conv.id.clone();
                 let state_c = state.clone();
                 let container_c = container.clone();
-                let stack_c = stack.clone();
-                let transcript_c = transcript.clone();
 
                 delete_btn.connect_clicked(move |btn| {
                     let dialog = adw::MessageDialog::new(
@@ -122,8 +107,6 @@ fn rebuild_content(
                     let conv_id_c = conv_id.clone();
                     let state_cc = state_c.clone();
                     let container_cc = container_c.clone();
-                    let stack_cc = stack_c.clone();
-                    let transcript_cc = transcript_c.clone();
 
                     dialog.connect_response(None, move |d, response| {
                         if response == "delete" {
@@ -133,7 +116,7 @@ fn rebuild_content(
                                 tracing::error!("Failed to save after delete: {}", e);
                             }
                             drop(state_mut);
-                            rebuild_content(&container_cc, &state_cc, &stack_cc, &transcript_cc);
+                            rebuild_content(&container_cc, &state_cc);
                         }
                         d.close();
                     });
@@ -146,24 +129,13 @@ fn rebuild_content(
             row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
             row.set_activatable(true);
 
-            // Load conversation on click
-            {
-                let state_c = state.clone();
-                let stack_c = stack.clone();
-                let transcript_c = transcript.clone();
-                let messages = conv.messages.clone();
-
-                row.connect_activated(move |_| {
-                    // Copy messages to current chat
-                    state_c.borrow_mut().replace_chat(messages.clone());
-
-                    // Switch to chat view
-                    stack_c.set_visible_child_name("chat");
-
-                    // Refresh chat display
-                    transcript_c.update(&state_c.borrow());
-                });
-            }
+            // The chat view opens it and resets what belonged to the previous chat.
+            let conv_id = conv.id.to_variant();
+            row.connect_activated(move |row| {
+                if let Err(e) = row.activate_action("chat.open", Some(&conv_id)) {
+                    tracing::error!("Failed to open conversation: {}", e);
+                }
+            });
 
             list.append(&row);
         }

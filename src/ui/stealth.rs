@@ -207,8 +207,7 @@ fn build_view_stack(
         "media-record-symbolic",
     );
 
-    // History needs the transcript to refresh it
-    let history = views::history::build(state.clone(), &stack, &chat_shared.transcript);
+    let history = views::history::build(state.clone(), &stack);
     add(
         history.upcast_ref(),
         "history",

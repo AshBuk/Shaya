@@ -19,6 +19,5 @@ mod task;
 mod transcript;
 mod view;
 
-pub(crate) use transcript::Transcript;
 pub(crate) use view::ChatSharedState;
 pub use view::{build_content, build_input};
