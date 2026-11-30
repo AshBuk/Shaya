@@ -42,9 +42,9 @@ fn rebuild_content(container: &GtkBox, store: &Store) {
         container.remove(&child);
     }
 
-    let state = store.state();
+    let history = store.history();
 
-    if state.history.is_empty() {
+    if history.is_empty() {
         // Empty state (wrapped in scroll for resize)
         let status = adw::StatusPage::new();
         status.set_icon_name(Some("document-open-recent-symbolic"));
@@ -69,7 +69,7 @@ fn rebuild_content(container: &GtkBox, store: &Store) {
         list.set_margin_end(12);
 
         // Iterate in reverse (newest first)
-        for conv in state.history.iter().rev() {
+        for conv in history.iter().rev() {
             let row = adw::ActionRow::new();
             row.set_title(&conv.title);
             row.set_subtitle(&format!(
@@ -107,11 +107,21 @@ fn rebuild_content(container: &GtkBox, store: &Store) {
                     let container_cc = container_c.clone();
 
                     dialog.connect_response(None, move |d, response| {
-                        if response == "delete" {
-                            store_cc.update(|s| s.history.retain(|c| c.id != conv_id_c));
-                            rebuild_content(&container_cc, &store_cc);
-                        }
                         d.close();
+                        if response != "delete" {
+                            return;
+                        }
+                        if let Err(e) = store_cc.delete_conversation(&conv_id_c) {
+                            tracing::error!("Failed to delete conversation: {e:#}");
+                            let error = adw::MessageDialog::new(
+                                d.transient_for().as_ref(),
+                                Some("Conversation not deleted"),
+                                Some(&format!("{e:#}")),
+                            );
+                            error.add_response("close", "Close");
+                            error.present();
+                        }
+                        rebuild_content(&container_cc, &store_cc);
                     });
 
                     dialog.present();

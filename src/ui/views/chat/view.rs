@@ -103,8 +103,9 @@ pub fn build_content(store: Store) -> (GtkBox, ChatSharedState) {
     vbox.set_vexpand(true);
 
     let status = StatusBar::new();
-    if let Some(error) = &store.session().load_error {
-        status.error(error);
+    let load_errors = store.session().load_errors.join("\n");
+    if !load_errors.is_empty() {
+        status.error(&load_errors);
     }
 
     let transcript_label = Label::new(None);
@@ -397,8 +398,7 @@ pub fn build_input(
             };
             let messages = chat_ctx
                 .store
-                .state()
-                .history
+                .history()
                 .iter()
                 .find(|c| c.id == id)
                 .map(|c| c.messages.clone());
@@ -465,11 +465,11 @@ fn save_to_history(store: &Store, status: &StatusBar) {
         })
         .unwrap_or_else(|| "Untitled".to_string());
 
-    store.update(|s| s.add_conversation(title, messages));
-    if let Err(e) = store.save_now() {
-        tracing::error!("Failed to save history: {}", e);
-        status.error("Save failed");
-    } else {
-        status.flash("Saved to history");
+    match store.save_conversation(title, messages) {
+        Ok(()) => status.flash("Saved to history"),
+        Err(e) => {
+            tracing::error!("Failed to save history: {e:#}");
+            status.error(&format!("Save failed: {e:#}"));
+        }
     }
 }

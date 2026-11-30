@@ -12,7 +12,7 @@ use crate::core::models::{
     DEFAULT_VISION_FALLBACK_MODEL, LEGACY_MODELS, MODEL_CATALOG_VERSION,
 };
 use crate::core::utils;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -365,15 +365,6 @@ pub struct Message {
     pub image: Option<ImageData>,
 }
 
-/// Conversation history entry
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Conversation {
-    pub id: String,
-    pub title: String,
-    pub messages: Vec<Message>,
-    pub created_at: DateTime<Utc>,
-}
-
 /// System prompt
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemPrompt {
@@ -400,12 +391,11 @@ impl Default for SystemPrompt {
     }
 }
 
-/// What is saved to disk
+/// What is saved to `settings.json`. Conversations have their own files, see [`crate::core::history`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
     pub settings: Settings,
-    pub history: Vec<Conversation>,
     pub prompts: Vec<SystemPrompt>,
     /// Active prompt IDs (multiple prompts combined for AI)
     pub active_prompt_ids: Vec<String>,
@@ -416,7 +406,6 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             settings: Settings::default(),
-            history: Vec::new(),
             prompts: vec![SystemPrompt::default()],
             active_prompt_ids: vec!["default".to_string()],
             cheatsheets: Vec::new(),
@@ -431,8 +420,10 @@ pub struct Session {
     /// Changes whenever the open chat is replaced, so a request that finishes
     /// later can tell its result belongs to a chat that is gone.
     pub chat_generation: u64,
-    /// Shown to the user when the saved state could not be loaded.
-    pub load_error: Option<String>,
+    /// ID of a failed Save to History of the open chat, which a retry reuses
+    pub unsaved_conversation: Option<String>,
+    /// Why saved settings or conversations could not be loaded, for the user
+    pub load_errors: Vec<String>,
 }
 
 impl Session {
@@ -440,6 +431,7 @@ impl Session {
     pub fn replace_chat(&mut self, messages: Vec<Message>) {
         self.current_messages = messages;
         self.chat_generation += 1;
+        self.unsaved_conversation = None;
     }
 }
 
@@ -492,7 +484,7 @@ impl StateFile {
         }
     }
 
-    /// Start with defaults without losing the old file, which holds API keys and history.
+    /// Start with defaults without losing the old file, which holds API keys and prompts.
     fn recover_from_unreadable(path: PathBuf, reason: &str) -> Loaded {
         tracing::error!("Failed to load {:?}: {}", path, reason);
         let backup = path.with_extension(format!("corrupt-{}.json", Utc::now().timestamp()));
@@ -562,7 +554,7 @@ impl AppState {
 
     /// Add new prompt, returns its ID
     pub fn add_prompt(&mut self, name: String, content: String) -> String {
-        let id = unique_id(format!("prompt-{}", Utc::now().timestamp_millis()), |id| {
+        let id = utils::unique_id(format!("prompt-{}", Utc::now().timestamp_millis()), |id| {
             self.prompts.iter().any(|p| p.id == id)
         });
         self.prompts.push(SystemPrompt {
@@ -585,7 +577,7 @@ impl AppState {
 
     /// Add new cheatsheet, returns its ID
     pub fn add_cheatsheet(&mut self, name: String, content: String) -> String {
-        let id = unique_id(format!("cheat-{}", Utc::now().timestamp_millis()), |id| {
+        let id = utils::unique_id(format!("cheat-{}", Utc::now().timestamp_millis()), |id| {
             self.cheatsheets.iter().any(|c| c.id == id)
         });
         self.cheatsheets.push(Cheatsheet {
@@ -600,32 +592,6 @@ impl AppState {
     pub fn remove_cheatsheet(&mut self, id: &str) {
         self.cheatsheets.retain(|c| c.id != id);
     }
-
-    /// Add a conversation to history
-    pub fn add_conversation(&mut self, title: String, messages: Vec<Message>) {
-        let created_at = Utc::now();
-        let id = unique_id(created_at.timestamp_millis().to_string(), |id| {
-            self.history.iter().any(|c| c.id == id)
-        });
-        self.history.push(Conversation {
-            id,
-            title,
-            messages,
-            created_at,
-        });
-    }
-}
-
-/// `base`, or `base-2`, `base-3`… if `taken` already holds it: IDs come from the
-/// clock, and two made within one millisecond would collide.
-fn unique_id(base: String, taken: impl Fn(&str) -> bool) -> String {
-    let mut id = base.clone();
-    let mut n = 1;
-    while taken(&id) {
-        n += 1;
-        id = format!("{base}-{n}");
-    }
-    id
 }
 
 #[cfg(test)]
@@ -665,7 +631,6 @@ mod tests {
         let loaded = StateFile::load(path.clone());
 
         assert!(loaded.error.is_some());
-        assert!(loaded.state.history.is_empty());
         assert!(!path.exists());
         let kept: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(kept.len(), 1);
@@ -810,13 +775,17 @@ mod tests {
     }
 
     #[test]
-    fn replacing_the_chat_changes_its_generation() {
-        let mut session = Session::default();
+    fn replacing_the_chat_changes_its_generation_and_forgets_a_failed_save() {
+        let mut session = Session {
+            unsaved_conversation: Some("1".to_string()),
+            ..Session::default()
+        };
         let before = session.chat_generation;
 
         session.replace_chat(Vec::new());
 
         assert_ne!(session.chat_generation, before);
+        assert_eq!(session.unsaved_conversation, None);
     }
 
     #[test]
@@ -825,18 +794,8 @@ mod tests {
         let ids: Vec<_> = (0..3)
             .map(|_| state.add_prompt(String::new(), String::new()))
             .collect();
-        (0..3).for_each(|_| state.add_conversation(String::new(), Vec::new()));
 
         assert_ne!(ids[0], ids[1]);
         assert_ne!(ids[1], ids[2]);
-        assert_ne!(state.history[0].id, state.history[1].id);
-        assert_ne!(state.history[1].id, state.history[2].id);
-    }
-
-    #[test]
-    fn a_taken_id_gets_the_next_free_suffix() {
-        let taken = ["a", "a-2"];
-        assert_eq!(unique_id("a".to_string(), |id| taken.contains(&id)), "a-3");
-        assert_eq!(unique_id("b".to_string(), |id| taken.contains(&id)), "b");
     }
 }
