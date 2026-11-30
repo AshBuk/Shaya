@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const LIVE_CHUNK_MIN_SECS: u64 = 5;
 pub const LIVE_CHUNK_MAX_SECS: u64 = 12;
@@ -400,7 +400,7 @@ impl Default for SystemPrompt {
     }
 }
 
-/// Main application state
+/// What is saved to disk
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
@@ -410,18 +410,6 @@ pub struct AppState {
     /// Active prompt IDs (multiple prompts combined for AI)
     pub active_prompt_ids: Vec<String>,
     pub cheatsheets: Vec<Cheatsheet>,
-    #[serde(skip)]
-    pub current_messages: Vec<Message>,
-    /// Changes whenever the open chat is replaced, so a request that finishes
-    /// later can tell its result belongs to a chat that is gone.
-    #[serde(skip)]
-    pub chat_generation: u64,
-    /// Shown to the user when the saved state could not be loaded.
-    #[serde(skip)]
-    pub load_error: Option<String>,
-    /// Set when an unreadable state file could not be moved aside: saving would destroy it.
-    #[serde(skip)]
-    save_blocked: bool,
 }
 
 impl Default for AppState {
@@ -432,40 +420,83 @@ impl Default for AppState {
             prompts: vec![SystemPrompt::default()],
             active_prompt_ids: vec!["default".to_string()],
             cheatsheets: Vec::new(),
-            current_messages: Vec::new(),
-            chat_generation: 0,
-            load_error: None,
-            save_blocked: false,
         }
     }
 }
 
-impl AppState {
-    /// Load state from disk or create default
-    pub fn load() -> Self {
-        Self::load_from(&Self::config_path())
+/// What lives only while the app runs. Never written to disk.
+#[derive(Debug, Default)]
+pub struct Session {
+    pub current_messages: Vec<Message>,
+    /// Changes whenever the open chat is replaced, so a request that finishes
+    /// later can tell its result belongs to a chat that is gone.
+    pub chat_generation: u64,
+    /// Shown to the user when the saved state could not be loaded.
+    pub load_error: Option<String>,
+}
+
+impl Session {
+    /// Replace the open chat. Requests started for the previous one drop their result.
+    pub fn replace_chat(&mut self, messages: Vec<Message>) {
+        self.current_messages = messages;
+        self.chat_generation += 1;
+    }
+}
+
+/// The file the state is saved to
+#[derive(Debug)]
+pub struct StateFile {
+    path: PathBuf,
+    /// Set when an unreadable file could not be moved aside: saving would destroy it.
+    blocked: bool,
+}
+
+/// What [`StateFile::load`] found
+#[derive(Debug)]
+pub struct Loaded {
+    pub file: StateFile,
+    pub state: AppState,
+    /// Why the saved state could not be read, for the user
+    pub error: Option<String>,
+}
+
+impl StateFile {
+    /// `settings.json` in the user's config directory
+    pub fn default_path() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("shaya")
+            .join("settings.json")
     }
 
-    fn load_from(path: &Path) -> Self {
-        let parsed = match fs::read_to_string(path) {
-            Ok(content) => serde_json::from_str::<Self>(&content).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Self::default(),
+    /// Read the state at `path`. A missing file gives the defaults.
+    pub fn load(path: PathBuf) -> Loaded {
+        let parsed = match fs::read_to_string(&path) {
+            Ok(content) => serde_json::from_str::<AppState>(&content).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(AppState::default()),
             Err(e) => Err(e.to_string()),
         };
         match parsed {
             Ok(mut state) => {
                 state.settings.normalize_models();
-                state
+                Loaded {
+                    file: Self {
+                        path,
+                        blocked: false,
+                    },
+                    state,
+                    error: None,
+                }
             }
             Err(reason) => Self::recover_from_unreadable(path, &reason),
         }
     }
 
     /// Start with defaults without losing the old file, which holds API keys and history.
-    fn recover_from_unreadable(path: &Path, reason: &str) -> Self {
+    fn recover_from_unreadable(path: PathBuf, reason: &str) -> Loaded {
         tracing::error!("Failed to load {:?}: {}", path, reason);
         let backup = path.with_extension(format!("corrupt-{}.json", Utc::now().timestamp()));
-        let (message, save_blocked) = match fs::rename(path, &backup) {
+        let (error, blocked) = match fs::rename(&path, &backup) {
             Ok(()) => (
                 format!(
                     "Settings could not be read ({reason}). The old file was kept at {}",
@@ -482,45 +513,29 @@ impl AppState {
                 true,
             ),
         };
-        Self {
-            load_error: Some(message),
-            save_blocked,
-            ..Self::default()
+        Loaded {
+            file: Self { path, blocked },
+            state: AppState::default(),
+            error: Some(error),
         }
     }
 
-    /// Save state to disk
-    pub fn save(&self) -> anyhow::Result<()> {
-        self.save_to(&Self::config_path())
-    }
-
-    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
-        if self.save_blocked {
+    pub fn save(&self, state: &AppState) -> anyhow::Result<()> {
+        let path = &self.path;
+        if self.blocked {
             anyhow::bail!("Saving is off because {} could not be read", path.display());
         }
         if let Some(parent) = path.parent() {
             utils::ensure_private_dir(parent)?;
         }
-        let content = serde_json::to_string_pretty(self)?;
+        let content = serde_json::to_string_pretty(state)?;
         utils::write_private(path, content.as_bytes())?;
         tracing::info!("Settings saved to {:?}", path);
         Ok(())
     }
+}
 
-    /// Replace the open chat. Requests started for the previous one drop their result.
-    pub fn replace_chat(&mut self, messages: Vec<Message>) {
-        self.current_messages = messages;
-        self.chat_generation += 1;
-    }
-
-    /// Get config file path
-    fn config_path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("shaya")
-            .join("settings.json")
-    }
-
+impl AppState {
     /// Get combined active system prompts content
     pub fn active_prompt(&self) -> String {
         self.prompts
@@ -626,14 +641,16 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = config_in(&dir);
-        let mut state = AppState::default();
+        let Loaded {
+            file, mut state, ..
+        } = StateFile::load(path.clone());
         state.settings.groq_api_key = "secret".to_string();
 
-        state.save_to(&path).unwrap();
+        file.save(&state).unwrap();
 
         assert_eq!(
-            AppState::load_from(&path).settings.groq_api_key,
-            "secret".to_string()
+            StateFile::load(path.clone()).state.settings.groq_api_key,
+            "secret"
         );
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -645,10 +662,10 @@ mod tests {
         let path = config_in(&dir);
         fs::write(&path, r#"{"settings": {"groq_api_key": "sec"#).unwrap();
 
-        let state = AppState::load_from(&path);
+        let loaded = StateFile::load(path.clone());
 
-        assert!(state.load_error.is_some());
-        assert!(state.history.is_empty());
+        assert!(loaded.error.is_some());
+        assert!(loaded.state.history.is_empty());
         assert!(!path.exists());
         let kept: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(kept.len(), 1);
@@ -656,7 +673,7 @@ mod tests {
         assert!(content.contains("groq_api_key"));
 
         // Saving defaults afterwards leaves the kept copy alone.
-        state.save_to(&path).unwrap();
+        loaded.file.save(&loaded.state).unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
@@ -664,13 +681,13 @@ mod tests {
     fn save_is_refused_when_unreadable_file_could_not_be_moved() {
         let dir = tempfile::tempdir().unwrap();
         let path = config_in(&dir);
-        let state = AppState {
-            save_blocked: true,
-            ..AppState::default()
+        let file = StateFile {
+            path: path.clone(),
+            blocked: true,
         };
         fs::write(&path, "original").unwrap();
 
-        assert!(state.save_to(&path).is_err());
+        assert!(file.save(&AppState::default()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "original");
     }
 
@@ -680,9 +697,9 @@ mod tests {
         let path = config_in(&dir);
         fs::write(&path, r#"{"settings": {"groq_api_key": "kept"}}"#).unwrap();
 
-        let state = AppState::load_from(&path);
+        let Loaded { state, error, .. } = StateFile::load(path);
 
-        assert!(state.load_error.is_none());
+        assert!(error.is_none());
         assert_eq!(state.settings.groq_api_key, "kept");
         assert_eq!(state.settings.window_width, 400);
         assert_eq!(state.prompts.len(), 1);
@@ -701,7 +718,7 @@ mod tests {
         )
         .unwrap();
 
-        let settings = AppState::load_from(&path).settings;
+        let settings = StateFile::load(path).state.settings;
 
         assert_eq!(settings.groq_model, DEFAULT_GROQ_MODEL);
         assert_eq!(settings.anthropic_model, "claude-haiku-5-5");
@@ -711,12 +728,14 @@ mod tests {
     fn custom_model_ids_survive_loading() {
         let dir = tempfile::tempdir().unwrap();
         let path = config_in(&dir);
-        let mut state = AppState::default();
+        let Loaded {
+            file, mut state, ..
+        } = StateFile::load(path.clone());
         state.settings.openai_model = "my-custom-model".to_string();
         state.settings.anthropic_model = "claude-opus-4-6".to_string();
-        state.save_to(&path).unwrap();
+        file.save(&state).unwrap();
 
-        let settings = AppState::load_from(&path).settings;
+        let settings = StateFile::load(path).state.settings;
 
         assert_eq!(settings.openai_model, "my-custom-model");
         assert_eq!(settings.anthropic_model, "claude-opus-4-6");
@@ -792,12 +811,12 @@ mod tests {
 
     #[test]
     fn replacing_the_chat_changes_its_generation() {
-        let mut state = AppState::default();
-        let before = state.chat_generation;
+        let mut session = Session::default();
+        let before = session.chat_generation;
 
-        state.replace_chat(Vec::new());
+        session.replace_chat(Vec::new());
 
-        assert_ne!(state.chat_generation, before);
+        assert_ne!(session.chat_generation, before);
     }
 
     #[test]

@@ -69,7 +69,7 @@ Shaya/
 │   │   ├── api/             # LLM + Whisper STT clients
 │   │   ├── audio/           # Capture, VAD, chunking, encoding
 │   │   ├── capture/         # Screenshot capture (multi-DE)
-│   │   ├── state/           # AppState, Settings, persistence
+│   │   ├── state/           # AppState, Session, Settings, persistence
 │   │   ├── meeting.rs       # Meeting lifecycle, transcription, analysis
 │   │   ├── models.rs        # AI/STT model constants
 │   │   ├── lock.rs          # Single-instance lock + SIGUSR1 signaling
@@ -78,6 +78,7 @@ Shaya/
 │       ├── stealth.rs       # Main window (GTK4 + layer-shell)
 │       ├── layer_shell.rs   # Layer-shell init / fallback
 │       ├── header.rs        # Header bar with navigation
+│       ├── store.rs         # Shared state and when it is saved
 │       └── views/
 │           ├── chat/        # Chat UI, messaging, audio, markdown
 │           ├── settings.rs  # API keys, model selection, theme
@@ -131,24 +132,13 @@ Single window containing ALL functionality. On Hyprland a layer rule blacks it o
 
 ## State Management
 
-```rust
-// Shared state for all views
-pub struct AppState {
-    pub settings: Settings,
-    pub history: Vec<Conversation>,
-    pub prompts: Vec<SystemPrompt>,
-    pub active_prompt_ids: Vec<String>,
-    pub cheatsheets: Vec<Cheatsheet>,
-    pub current_messages: Vec<Message>,
-}
+`core::state` holds two kinds of state. `AppState` is what goes to `settings.json`: settings, history, prompts, active prompts and cheatsheets. `Session` lives only while the app runs: the open chat, its generation and the load error. `StateFile` reads and writes the file, and refuses to write when an unreadable file could not be moved aside.
 
-// Access via Rc<RefCell<AppState>>
-let state = Rc::new(RefCell::new(AppState::default()));
-```
+`ui::store::Store` owns both and is shared by the views. They read through `store.state()` and `store.session()` and change the saved state only through `store.update(|state| ...)`, which saves 500 ms after the last change. `store.save_now()` writes at once and returns the result, for the prompt and cheatsheet editors and Save to History. At exit the store writes any pending change. A borrow from `store.state()` must end before `update`.
 
 ### Persistence
 - **Config:** `~/.config/shaya/settings.json`
-- **Settings + chat state:** stored in `settings.json`
+- **Settings and history:** stored in `settings.json`
 - **Meetings data:** `~/.local/share/shaya/meetings/<meeting-id>/`
   - `metadata.json`
   - `transcript.txt`

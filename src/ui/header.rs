@@ -6,14 +6,14 @@
 
 //! Header bar with navigation and drag handle
 
-use crate::core::state::AppState;
+use super::store::Store;
 use adw::prelude::*;
 use gtk4::gio;
 use gtk4::{
     ApplicationWindow, Box as GtkBox, CenterBox, GestureDrag, Label, MenuButton, Orientation,
 };
 use libadwaita as adw;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// Build header bar: section menu and current section, the app name in the
@@ -24,7 +24,7 @@ use std::rc::Rc;
 pub fn build(
     window: &ApplicationWindow,
     stack: &adw::ViewStack,
-    state: Rc<RefCell<AppState>>,
+    store: Store,
     overlay: bool,
 ) -> CenterBox {
     let header = CenterBox::new();
@@ -62,7 +62,7 @@ pub fn build(
         collapse.set_action_name(Some("orbit.collapse"));
         end.append(&collapse);
         end.append(&build_hide_button());
-        setup_drag_gesture(&header, window, state);
+        setup_drag_gesture(&header, window, store);
     } else {
         end.append(&gtk4::WindowControls::new(gtk4::PackType::End));
     }
@@ -140,7 +140,7 @@ fn build_hide_button() -> gtk4::Button {
 pub(super) fn setup_drag_gesture(
     widget: &impl IsA<gtk4::Widget>,
     window: &ApplicationWindow,
-    state: Rc<RefCell<AppState>>,
+    store: Store,
 ) {
     #[cfg(target_os = "linux")]
     {
@@ -162,16 +162,15 @@ pub(super) fn setup_drag_gesture(
 
         let window_c = window.clone();
         drag.connect_drag_end(move |_, _, _| {
-            let mut st = state.borrow_mut();
-            st.settings.window_x = window_c.margin(Edge::Left);
-            st.settings.window_y = window_c.margin(Edge::Top);
-            if let Err(e) = st.save() {
-                tracing::warn!("Failed to save window position: {}", e);
-            }
+            let (x, y) = (window_c.margin(Edge::Left), window_c.margin(Edge::Top));
+            store.update(|s| {
+                s.settings.window_x = x;
+                s.settings.window_y = y;
+            });
         });
 
         widget.add_controller(drag);
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (widget, window, state);
+    let _ = (widget, window, store);
 }

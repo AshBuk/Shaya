@@ -8,15 +8,16 @@
 
 use super::chat;
 use crate::core::state::AppState;
+use crate::ui::store::Store;
 use adw::prelude::*;
 use gtk4::{Box as GtkBox, Button, Orientation, PolicyType, ScrolledWindow, TextView};
 use libadwaita as adw;
 use libadwaita::prelude::MessageDialogExt;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// Build the cheatsheets view
-pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
+pub fn build(store: Store) -> GtkBox {
     let vbox = GtkBox::new(Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
@@ -25,19 +26,17 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     vbox.append(&content);
 
     let paned_pos = Rc::new(Cell::new(200i32));
-    rebuild_content(&content, &state, &paned_pos);
+    rebuild_content(&content, &store, &paned_pos);
 
     vbox
 }
 
-fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos: &Rc<Cell<i32>>) {
+fn rebuild_content(container: &GtkBox, store: &Store, paned_pos: &Rc<Cell<i32>>) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
 
-    let state_ref = state.borrow();
-
-    if state_ref.cheatsheets.is_empty() {
+    if store.state().cheatsheets.is_empty() {
         let empty_box = GtkBox::new(Orientation::Vertical, 12);
         empty_box.set_vexpand(true);
 
@@ -52,17 +51,12 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
         add_btn.set_halign(gtk4::Align::Center);
         add_btn.set_margin_bottom(16);
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         let paned_pos_c = paned_pos.clone();
         add_btn.connect_clicked(move |_| {
-            state_c
-                .borrow_mut()
-                .add_cheatsheet("New Note".into(), "# My Note\n\nContent here...".into());
-            if let Err(e) = state_c.borrow().save() {
-                tracing::error!("Failed to save state: {}", e);
-            }
-            rebuild_content(&container_c, &state_c, &paned_pos_c);
+            store_c.update(add_cheatsheet);
+            rebuild_content(&container_c, &store_c, &paned_pos_c);
         });
         empty_box.append(&add_btn);
 
@@ -75,8 +69,6 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
         container.append(&scroll);
         return;
     }
-
-    drop(state_ref);
 
     // Paned: list on top, markdown preview on bottom
     let paned = gtk4::Paned::new(Orientation::Vertical);
@@ -110,8 +102,8 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
         .build();
     let preview_md = chat::markdown::MarkdownView::new(&preview_view);
 
-    let state_ref = state.borrow();
-    for (idx, sheet) in state_ref.cheatsheets.iter().enumerate() {
+    let state = store.state();
+    for (idx, sheet) in state.cheatsheets.iter().enumerate() {
         let row = adw::ActionRow::new();
         row.set_title(&sheet.name);
 
@@ -130,7 +122,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
         edit_btn.add_css_class("flat");
         edit_btn.set_tooltip_text(Some("Edit cheatsheet"));
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         let paned_pos_c = paned_pos.clone();
         let sheet_id = sheet.id.clone();
@@ -140,7 +132,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
         edit_btn.connect_clicked(move |btn| {
             show_edit_dialog(
                 btn,
-                &state_c,
+                &store_c,
                 &container_c,
                 &paned_pos_c,
                 &sheet_id,
@@ -156,7 +148,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
         delete_btn.add_css_class("flat");
         delete_btn.set_tooltip_text(Some("Delete cheatsheet"));
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         let paned_pos_c = paned_pos.clone();
         let sheet_id = sheet.id.clone();
@@ -174,18 +166,15 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
             dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
             dialog.set_default_response(Some("cancel"));
 
-            let state_cc = state_c.clone();
+            let store_cc = store_c.clone();
             let container_cc = container_c.clone();
             let paned_pos_cc = paned_pos_c.clone();
             let id = sheet_id.clone();
 
             dialog.connect_response(None, move |d, response| {
                 if response == "delete" {
-                    state_cc.borrow_mut().remove_cheatsheet(&id);
-                    if let Err(e) = state_cc.borrow().save() {
-                        tracing::error!("Failed to save state: {}", e);
-                    }
-                    rebuild_content(&container_cc, &state_cc, &paned_pos_cc);
+                    store_cc.update(|s| s.remove_cheatsheet(&id));
+                    rebuild_content(&container_cc, &store_cc, &paned_pos_cc);
                 }
                 d.close();
             });
@@ -201,15 +190,14 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
 
         list.append(&row);
     }
-    drop(state_ref);
+    drop(state);
 
     // Selection change → update markdown preview
-    let state_c = state.clone();
+    let store_c = store.clone();
     list.connect_row_selected(move |_, row| {
         if let Some(row) = row {
             let idx = row.index() as usize;
-            let state_ref = state_c.borrow();
-            if let Some(sheet) = state_ref.cheatsheets.get(idx) {
+            if let Some(sheet) = store_c.state().cheatsheets.get(idx) {
                 preview_md.render(&sheet.content);
             }
         }
@@ -223,17 +211,12 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
     add_btn.set_margin_end(12);
     add_btn.set_margin_bottom(8);
 
-    let state_c = state.clone();
+    let store_c = store.clone();
     let container_c = container.clone();
     let paned_pos_c = paned_pos.clone();
     add_btn.connect_clicked(move |_| {
-        state_c
-            .borrow_mut()
-            .add_cheatsheet("New Note".into(), "# My Note\n\nContent here...".into());
-        if let Err(e) = state_c.borrow().save() {
-            tracing::error!("Failed to save state: {}", e);
-        }
-        rebuild_content(&container_c, &state_c, &paned_pos_c);
+        store_c.update(add_cheatsheet);
+        rebuild_content(&container_c, &store_c, &paned_pos_c);
     });
 
     list_box.append(&list);
@@ -270,11 +253,15 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>, paned_pos:
     }
 }
 
+fn add_cheatsheet(state: &mut AppState) {
+    state.add_cheatsheet("New Note".into(), "# My Note\n\nContent here...".into());
+}
+
 /// Show edit dialog for a cheatsheet
 #[allow(clippy::too_many_arguments)]
 fn show_edit_dialog(
     btn: &Button,
-    state: &Rc<RefCell<AppState>>,
+    store: &Store,
     container: &GtkBox,
     paned_pos: &Rc<Cell<i32>>,
     sheet_id: &str,
@@ -336,7 +323,7 @@ fn show_edit_dialog(
     toolbar.set_content(Some(&toasts));
     dialog.set_child(Some(&toolbar));
 
-    let state_c = state.clone();
+    let store_c = store.clone();
     let container_c = container.clone();
     let paned_pos_c = paned_pos.clone();
     let dialog_c = dialog.clone();
@@ -348,19 +335,17 @@ fn show_edit_dialog(
         let (start, end) = buffer.bounds();
         let new_content = buffer.text(&start, &end, false).to_string();
 
-        let saved = {
-            let mut state_mut = state_c.borrow_mut();
-            if let Some(sheet) = state_mut.cheatsheets.iter_mut().find(|c| c.id == id) {
+        store_c.update(|s| {
+            if let Some(sheet) = s.cheatsheets.iter_mut().find(|c| c.id == id) {
                 sheet.name = new_name;
                 sheet.content = new_content;
             }
-            state_mut.save()
-        };
+        });
 
-        match saved {
+        match store_c.save_now() {
             Ok(()) => {
                 dialog_c.close();
-                rebuild_content(&container_c, &state_c, &paned_pos_c);
+                rebuild_content(&container_c, &store_c, &paned_pos_c);
             }
             Err(e) => {
                 tracing::error!("Failed to save {}: {}", id, e);

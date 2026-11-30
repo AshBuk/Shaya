@@ -16,7 +16,8 @@ use super::transcript::Transcript;
 use super::{audio, live, markdown, messaging};
 use crate::core::audio::{AudioRecorder, ListenRecorder};
 use crate::core::models::display_name;
-use crate::core::state::{AppState, Message, Role, Settings};
+use crate::core::state::{Message, Role, Settings};
+use crate::ui::store::Store;
 use gtk4::gio;
 use gtk4::prelude::*;
 use gtk4::{
@@ -97,12 +98,12 @@ impl EmptyState {
 
 /// Build the transcript area.
 /// Returns the widget and shared state needed by `build_input`.
-pub fn build_content(state: Rc<RefCell<AppState>>) -> (GtkBox, ChatSharedState) {
+pub fn build_content(store: Store) -> (GtkBox, ChatSharedState) {
     let vbox = GtkBox::new(Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
     let status = StatusBar::new();
-    if let Some(error) = &state.borrow().load_error {
+    if let Some(error) = &store.session().load_error {
         status.error(error);
     }
 
@@ -118,8 +119,8 @@ pub fn build_content(state: Rc<RefCell<AppState>>) -> (GtkBox, ChatSharedState) 
     let transcript = Transcript::new(&empty.root, markdown::create_tag_table());
     vbox.append(transcript.widget());
 
-    empty.refresh(&state.borrow().settings);
-    transcript.update(&state.borrow());
+    empty.refresh(&store.state().settings);
+    transcript.update(&store.session());
 
     let shared = ChatSharedState {
         transcript,
@@ -210,7 +211,7 @@ fn connect_enter_to_send(input: &TextView, send: impl Fn() + 'static) {
 /// Build interactive input area (control panel - receives input)
 pub fn build_input(
     window: &ApplicationWindow,
-    state: Rc<RefCell<AppState>>,
+    store: Store,
     stack: &adw::ViewStack,
     shared: ChatSharedState,
 ) -> GtkBox {
@@ -236,7 +237,7 @@ pub fn build_input(
 
     let chat_ctx = messaging::ChatContext {
         input: buffer.clone(),
-        state: state.clone(),
+        store: store.clone(),
         transcript: transcript.clone(),
         status: status.clone(),
         send_btn: send_btn.clone(),
@@ -255,22 +256,22 @@ pub fn build_input(
     let audio_btn = tool_button("audio-input-microphone-symbolic", "Record and transcribe");
     {
         let recorder_c = recorder.clone();
-        let state_c = state.clone();
+        let store_c = store.clone();
         let status_c = status.clone();
         let buffer_c = buffer.clone();
         audio_btn.connect_clicked(move |btn| {
-            audio::handle_audio_click(&recorder_c, &state_c, &status_c, btn, &buffer_c);
+            audio::handle_audio_click(&recorder_c, &store_c, &status_c, btn, &buffer_c);
         });
     }
 
     let listen_btn = tool_button("audio-volume-high-symbolic", "Capture system audio");
     {
         let listener_c = listener.clone();
-        let state_c = state.clone();
+        let store_c = store.clone();
         let status_c = status.clone();
         let buffer_c = buffer.clone();
         listen_btn.connect_clicked(move |btn| {
-            audio::handle_listen_click(&listener_c, &state_c, &status_c, btn, &buffer_c);
+            audio::handle_listen_click(&listener_c, &store_c, &status_c, btn, &buffer_c);
         });
     }
 
@@ -281,7 +282,7 @@ pub fn build_input(
 
     let live_runtime = Rc::new(RefCell::new(live::LiveRuntime::default()));
     let live_ctx = live::LiveContext {
-        state: state.clone(),
+        store: store.clone(),
         transcript: transcript.clone(),
         status: status.clone(),
         transcript_label: transcript_label.clone(),
@@ -379,8 +380,8 @@ pub fn build_input(
         Box::new(move || btn.emit_clicked())
     });
     add_action("save", {
-        let (state, status) = (state.clone(), status.clone());
-        Box::new(move || save_to_history(&state, &status))
+        let (store, status) = (store.clone(), status.clone());
+        Box::new(move || save_to_history(&store, &status))
     });
     add_action("clear", {
         let ctx = chat_ctx.clone();
@@ -395,8 +396,8 @@ pub fn build_input(
                 return;
             };
             let messages = chat_ctx
-                .state
-                .borrow()
+                .store
+                .state()
                 .history
                 .iter()
                 .find(|c| c.id == id)
@@ -412,9 +413,9 @@ pub fn build_input(
 
     // Settings can change the model and the API key while the chat is away.
     let refresh = {
-        let state = state.clone();
+        let store = store.clone();
         move || {
-            let state = state.borrow();
+            let state = store.state();
             let model = display_name(state.settings.active_model());
             model_label.set_text(model);
             empty.refresh(&state.settings);
@@ -434,25 +435,24 @@ pub fn build_input(
 /// Replace the open chat. The draft, the screenshot and the status belong to the
 /// old one, and a Retry left in the status would act on it.
 fn open_chat(ctx: &messaging::ChatContext, messages: Vec<Message>) {
-    ctx.state.borrow_mut().replace_chat(messages);
+    ctx.store.session_mut().replace_chat(messages);
     ctx.attachment.clear();
     ctx.input.set_text("");
     ctx.status.clear();
     // A request for the old chat may still run; its result is dropped.
     ctx.send_btn.set_sensitive(true);
-    ctx.transcript.update(&ctx.state.borrow());
+    ctx.transcript.update(&ctx.store.session());
 }
 
-fn save_to_history(state: &Rc<RefCell<AppState>>, status: &StatusBar) {
-    let mut state = state.borrow_mut();
-    if state.current_messages.is_empty() {
+fn save_to_history(store: &Store, status: &StatusBar) {
+    let messages = store.session().current_messages.clone();
+    if messages.is_empty() {
         status.flash("Nothing to save");
         return;
     }
 
     // Generate title from first user message (max 50 chars)
-    let title = state
-        .current_messages
+    let title = messages
         .iter()
         .find(|m| m.role == Role::User)
         .map(|m| {
@@ -465,9 +465,8 @@ fn save_to_history(state: &Rc<RefCell<AppState>>, status: &StatusBar) {
         })
         .unwrap_or_else(|| "Untitled".to_string());
 
-    let messages = state.current_messages.clone();
-    state.add_conversation(title, messages);
-    if let Err(e) = state.save() {
+    store.update(|s| s.add_conversation(title, messages));
+    if let Err(e) = store.save_now() {
         tracing::error!("Failed to save history: {}", e);
         status.error("Save failed");
     } else {

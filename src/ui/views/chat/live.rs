@@ -18,6 +18,7 @@ use crate::core::live::{
 };
 use crate::core::state::{AiProvider, AppState, ImageData, Message, Role};
 use crate::core::utils;
+use crate::ui::store::Store;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use gtk4::gio;
@@ -34,7 +35,7 @@ const LIVE_CONTEXT_MESSAGES: usize = 8;
 
 #[derive(Clone)]
 pub(super) struct LiveContext {
-    pub state: Rc<RefCell<AppState>>,
+    pub store: Store,
     pub transcript: Transcript,
     pub status: StatusBar,
     pub transcript_label: Label,
@@ -104,7 +105,7 @@ fn start(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
     }
 
     let chunk_secs = {
-        let state = ctx.state.borrow();
+        let state = ctx.store.state();
         if state.settings.active_stt_key().is_empty() {
             ctx.status.error("Set STT API key in Settings");
             return;
@@ -293,7 +294,7 @@ fn process_chunk(
     let run_id = chunk.run_id;
 
     let (stt_provider, stt_key, stt_model) = {
-        let state = ctx.state.borrow();
+        let state = ctx.store.state();
         (
             state.settings.stt_provider,
             state.settings.active_stt_key().to_string(),
@@ -406,7 +407,7 @@ fn handle_speech_chunk(
     // A long utterance closes here, and the silence after it finds nothing left to close.
     if should_close
         && close_pending_utterance(&ctx, &runtime, Some(seq))
-        && ctx.state.borrow().settings.live_auto_suggest
+        && ctx.store.state().settings.live_auto_suggest
     {
         request_answer(ctx, runtime, false);
         return;
@@ -417,7 +418,7 @@ fn handle_speech_chunk(
 
 fn handle_silent_chunk(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>, seq: u64) {
     let closed = close_pending_utterance(&ctx, &runtime, Some(seq));
-    let should_trigger = closed && ctx.state.borrow().settings.live_auto_suggest;
+    let should_trigger = closed && ctx.store.state().settings.live_auto_suggest;
 
     if should_trigger {
         request_answer(ctx, runtime, false);
@@ -509,15 +510,15 @@ fn request_answer(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>, manual: b
     };
 
     let (route, system_prompt, mut messages, cache_up_to_message, scope) = {
-        let state = ctx.state.borrow();
+        let (state, chat) = (ctx.store.state(), ctx.store.session());
         // Only images that reach the request choose the model. The image model applies
         // to a text-only main model, so the main provider's context decides.
         let has_images = ctx.attachment.image.borrow().is_some()
-            || live_context(&state.current_messages, state.settings.provider)
+            || live_context(&chat.current_messages, state.settings.provider)
                 .iter()
                 .any(|m| m.image.is_some());
         let route = state.settings.chat_route(has_images);
-        let messages = live_context(&state.current_messages, route.provider).to_vec();
+        let messages = live_context(&chat.current_messages, route.provider).to_vec();
         let cache_up_to_message = (route.provider == AiProvider::Anthropic)
             .then(|| last_anthropic_message_index(&messages))
             .flatten();
@@ -526,7 +527,7 @@ fn request_answer(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>, manual: b
             live_system_prompt(&state),
             messages,
             cache_up_to_message,
-            ChatScope::current(&state),
+            ChatScope::current(&chat),
         )
     };
 
@@ -599,7 +600,7 @@ fn apply_live_response(
         } else if is_no_suggestion(&response) {
             session.mark_evaluated(range);
             ctx.status.activity("Live · no suggestion");
-        } else if !scope.is_open(&ctx.state.borrow()) {
+        } else if !scope.is_open(&ctx.store.session()) {
             // The chat this answer belongs to was cleared or replaced.
             session.mark_evaluated(range);
             ctx.status.activity("Live · listening");
@@ -610,15 +611,16 @@ fn apply_live_response(
             ) {
                 ctx.attachment.sync();
             }
-            let mut state = ctx.state.borrow_mut();
-            state.current_messages.push(pending_message);
-            state.current_messages.push(Message {
-                role: Role::Assistant,
-                content: response,
-                image: None,
-            });
+            ctx.store.session_mut().current_messages.extend([
+                pending_message,
+                Message {
+                    role: Role::Assistant,
+                    content: response,
+                    image: None,
+                },
+            ]);
             session.mark_evaluated(range);
-            ctx.transcript.update(&state);
+            ctx.transcript.update(&ctx.store.session());
             ctx.status.activity("Live · answered");
         }
     }
@@ -678,7 +680,7 @@ fn last_anthropic_message_index(messages: &[Message]) -> Option<usize> {
 }
 
 fn update_transcript_preview(ctx: &LiveContext, session: &LiveSession) {
-    if !ctx.state.borrow().settings.live_debug_transcript {
+    if !ctx.store.state().settings.live_debug_transcript {
         return;
     }
     let mut lines = Vec::new();

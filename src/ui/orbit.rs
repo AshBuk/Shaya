@@ -2,7 +2,7 @@
 
 use super::header;
 use super::layer_shell::{self, Visible};
-use crate::core::state::AppState;
+use super::store::Store;
 use gtk4::prelude::*;
 use gtk4::{
     gio, Align, ApplicationWindow, Box as GtkBox, Button, Fixed, Image, Label, Orientation,
@@ -19,7 +19,7 @@ pub fn install(
     window: &ApplicationWindow,
     panel: &impl IsA<gtk4::Widget>,
     stack: &adw::ViewStack,
-    state: Rc<RefCell<AppState>>,
+    store: Store,
 ) {
     let panel = panel.as_ref().clone();
     let root = gtk4::Overlay::new();
@@ -65,7 +65,7 @@ pub fn install(
         center.set_label("Shaya");
     }
     orbit.put(&center, 106.0, 106.0);
-    header::setup_drag_gesture(&center, window, state);
+    header::setup_drag_gesture(&center, window, store);
 
     let expanded = Rc::new(Cell::new(false));
     let mut nodes = Vec::new();
