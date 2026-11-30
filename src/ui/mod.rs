@@ -16,5 +16,6 @@ mod header;
 mod layer_shell;
 mod orbit;
 pub mod stealth;
+mod store;
 pub mod theme;
 pub mod views;

@@ -7,7 +7,7 @@
 //! Conversation display: one widget per message, with separate surfaces for code.
 
 use super::markdown::{self, Block, MarkdownView};
-use crate::core::state::{AppState, ImageData, Message, Role};
+use crate::core::state::{ImageData, Message, Role, Session};
 use base64::Engine;
 use gtk4::prelude::*;
 use gtk4::{
@@ -75,10 +75,10 @@ impl Transcript {
     }
 
     /// Show the current messages. Appends new ones, and rebuilds only if the chat changed.
-    pub fn update(&self, state: &AppState) {
-        let messages = &state.current_messages;
+    pub fn update(&self, session: &Session) {
+        let messages = &session.current_messages;
         let (generation, count) = self.rendered.get();
-        let first_new = if generation != state.chat_generation || count > messages.len() {
+        let first_new = if generation != session.chat_generation || count > messages.len() {
             while let Some(child) = self.list.first_child() {
                 self.list.remove(&child);
             }
@@ -93,7 +93,7 @@ impl Transcript {
             self.list.append(&widget);
             last = Some(widget);
         }
-        self.rendered.set((state.chat_generation, messages.len()));
+        self.rendered.set((session.chat_generation, messages.len()));
 
         self.stack
             .set_visible_child_name(if messages.is_empty() { "empty" } else { "chat" });

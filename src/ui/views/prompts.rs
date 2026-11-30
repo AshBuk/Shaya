@@ -7,15 +7,14 @@
 //! Prompts View - System prompts manager
 
 use crate::core::state::AppState;
+use crate::ui::store::Store;
 use adw::prelude::*;
 use gtk4::{Box as GtkBox, Button, Orientation, PolicyType, ScrolledWindow};
 use libadwaita as adw;
 use libadwaita::prelude::MessageDialogExt;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// Build the prompts view
-pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
+pub fn build(store: Store) -> GtkBox {
     let vbox = GtkBox::new(Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
@@ -24,21 +23,21 @@ pub fn build(state: Rc<RefCell<AppState>>) -> GtkBox {
     content.set_vexpand(true);
     vbox.append(&content);
 
-    rebuild_content(&content, &state);
+    rebuild_content(&content, &store);
 
     vbox
 }
 
-fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
+fn rebuild_content(container: &GtkBox, store: &Store) {
     // Clear existing
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
 
-    let state_ref = state.borrow();
+    let state = store.state();
 
-    if state_ref.prompts.is_empty() {
-        drop(state_ref);
+    if state.prompts.is_empty() {
+        drop(state);
 
         let empty_box = GtkBox::new(Orientation::Vertical, 12);
         empty_box.set_vexpand(true);
@@ -54,18 +53,11 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
         add_btn.set_halign(gtk4::Align::Center);
         add_btn.set_margin_bottom(16);
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         add_btn.connect_clicked(move |_| {
-            let id = state_c.borrow_mut().add_prompt(
-                "New Prompt".to_string(),
-                "You are a helpful AI assistant.".to_string(),
-            );
-            state_c.borrow_mut().active_prompt_ids.push(id);
-            if let Err(e) = state_c.borrow().save() {
-                tracing::error!("Failed to save state: {}", e);
-            }
-            rebuild_content(&container_c, &state_c);
+            store_c.update(add_prompt);
+            rebuild_content(&container_c, &store_c);
         });
         empty_box.append(&add_btn);
 
@@ -96,7 +88,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
     list.set_selection_mode(gtk4::SelectionMode::None);
     list.add_css_class("boxed-list");
 
-    for prompt in state_ref.prompts.iter() {
+    for prompt in state.prompts.iter() {
         let row = adw::ActionRow::new();
         row.set_title(&prompt.name);
 
@@ -110,21 +102,18 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
         row.set_subtitle(&preview);
 
         // Checkbox for multi-select
-        let is_active = state_ref.is_prompt_active(&prompt.id);
+        let is_active = state.is_prompt_active(&prompt.id);
         let check_btn = gtk4::CheckButton::new();
         check_btn.set_active(is_active);
         check_btn.set_valign(gtk4::Align::Center);
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         let prompt_id = prompt.id.clone();
 
         check_btn.connect_toggled(move |_| {
-            state_c.borrow_mut().toggle_prompt(&prompt_id);
-            if let Err(e) = state_c.borrow().save() {
-                tracing::error!("Failed to save state: {}", e);
-            }
-            rebuild_content(&container_c, &state_c);
+            store_c.update(|s| s.toggle_prompt(&prompt_id));
+            rebuild_content(&container_c, &store_c);
         });
 
         row.add_prefix(&check_btn);
@@ -135,7 +124,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
         edit_btn.add_css_class("flat");
         edit_btn.set_tooltip_text(Some("Edit prompt"));
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         let prompt_id = prompt.id.clone();
         let prompt_name = prompt.name.clone();
@@ -144,7 +133,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
         edit_btn.connect_clicked(move |btn| {
             show_edit_dialog(
                 btn,
-                &state_c,
+                &store_c,
                 &container_c,
                 &prompt_id,
                 &prompt_name,
@@ -159,7 +148,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
         delete_btn.add_css_class("flat");
         delete_btn.set_tooltip_text(Some("Delete prompt"));
 
-        let state_c = state.clone();
+        let store_c = store.clone();
         let container_c = container.clone();
         let prompt_id = prompt.id.clone();
 
@@ -175,17 +164,14 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
             dialog.add_response("delete", "Delete");
             dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
 
-            let state_cc = state_c.clone();
+            let store_cc = store_c.clone();
             let container_cc = container_c.clone();
             let id = prompt_id.clone();
 
             dialog.connect_response(None, move |d, response| {
                 if response == "delete" {
-                    state_cc.borrow_mut().remove_prompt(&id);
-                    if let Err(e) = state_cc.borrow().save() {
-                        tracing::error!("Failed to save state: {}", e);
-                    }
-                    rebuild_content(&container_cc, &state_cc);
+                    store_cc.update(|s| s.remove_prompt(&id));
+                    rebuild_content(&container_cc, &store_cc);
                 }
                 d.close();
             });
@@ -197,7 +183,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
 
         list.append(&row);
     }
-    drop(state_ref);
+    drop(state);
 
     inner.append(&list);
 
@@ -206,20 +192,12 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
     add_btn.add_css_class("suggested-action");
     add_btn.set_margin_top(8);
 
-    let state_c = state.clone();
+    let store_c = store.clone();
     let container_c = container.clone();
 
     add_btn.connect_clicked(move |_| {
-        let id = state_c.borrow_mut().add_prompt(
-            "New Prompt".to_string(),
-            "You are a helpful AI assistant.".to_string(),
-        );
-        // Auto-activate new prompt
-        state_c.borrow_mut().active_prompt_ids.push(id);
-        if let Err(e) = state_c.borrow().save() {
-            tracing::error!("Failed to save state: {}", e);
-        }
-        rebuild_content(&container_c, &state_c);
+        store_c.update(add_prompt);
+        rebuild_content(&container_c, &store_c);
     });
 
     inner.append(&add_btn);
@@ -235,10 +213,19 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
     container.append(&scroll);
 }
 
+/// A new prompt starts active.
+fn add_prompt(state: &mut AppState) {
+    let id = state.add_prompt(
+        "New Prompt".to_string(),
+        "You are a helpful AI assistant.".to_string(),
+    );
+    state.active_prompt_ids.push(id);
+}
+
 /// Show edit dialog for a prompt
 fn show_edit_dialog(
     btn: &Button,
-    state: &Rc<RefCell<AppState>>,
+    store: &Store,
     container: &GtkBox,
     prompt_id: &str,
     name: &str,
@@ -301,7 +288,7 @@ fn show_edit_dialog(
     dialog.set_child(Some(&toolbar));
 
     // Save handler
-    let state_c = state.clone();
+    let store_c = store.clone();
     let container_c = container.clone();
     let dialog_c = dialog.clone();
     let id = prompt_id.to_string();
@@ -312,19 +299,17 @@ fn show_edit_dialog(
         let (start, end) = buffer.bounds();
         let new_content = buffer.text(&start, &end, false).to_string();
 
-        let saved = {
-            let mut state_mut = state_c.borrow_mut();
-            if let Some(prompt) = state_mut.prompts.iter_mut().find(|p| p.id == id) {
+        store_c.update(|s| {
+            if let Some(prompt) = s.prompts.iter_mut().find(|p| p.id == id) {
                 prompt.name = new_name;
                 prompt.content = new_content;
             }
-            state_mut.save()
-        };
+        });
 
-        match saved {
+        match store_c.save_now() {
             Ok(()) => {
                 dialog_c.close();
-                rebuild_content(&container_c, &state_c);
+                rebuild_content(&container_c, &store_c);
             }
             Err(e) => {
                 tracing::error!("Failed to save {}: {}", id, e);

@@ -11,8 +11,9 @@ use super::status::StatusBar;
 use super::task::{self, ChatScope};
 use crate::core::api::WhisperClient;
 use crate::core::audio::{analyze_audio_file, AudioRecorder, ListenRecorder, VadConfig};
-use crate::core::state::AppState;
+use crate::core::state::Session;
 use crate::core::utils;
+use crate::ui::store::Store;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Button, TextBuffer};
@@ -30,10 +31,10 @@ struct Dictation {
 }
 
 impl Dictation {
-    fn new(path: PathBuf, state: &AppState, prefix: Option<&'static str>) -> Self {
+    fn new(path: PathBuf, session: &Session, prefix: Option<&'static str>) -> Self {
         Self {
             path,
-            scope: ChatScope::current(state),
+            scope: ChatScope::current(session),
             prefix,
         }
     }
@@ -48,7 +49,7 @@ impl Drop for Dictation {
 /// Handle microphone recording button click
 pub fn handle_audio_click(
     recorder: &Rc<RefCell<AudioRecorder>>,
-    state: &Rc<RefCell<AppState>>,
+    store: &Store,
     status: &StatusBar,
     audio_btn: &Button,
     input: &TextBuffer,
@@ -65,8 +66,8 @@ pub fn handle_audio_click(
             }
         };
 
-        let dictation = Dictation::new(audio_path, &state.borrow(), None);
-        transcribe_and_insert(dictation, state, status, input);
+        let dictation = Dictation::new(audio_path, &store.session(), None);
+        transcribe_and_insert(dictation, store, status, input);
     } else {
         // A new file per recording: the previous one may still be uploading.
         let started = utils::temp_path("voice", "wav")
@@ -85,7 +86,7 @@ pub fn handle_audio_click(
 /// Handle system audio capture button click
 pub fn handle_listen_click(
     listener: &Rc<RefCell<ListenRecorder>>,
-    state: &Rc<RefCell<AppState>>,
+    store: &Store,
     status: &StatusBar,
     listen_btn: &Button,
     input: &TextBuffer,
@@ -102,8 +103,8 @@ pub fn handle_listen_click(
             }
         };
 
-        let dictation = Dictation::new(audio_path, &state.borrow(), Some("🎧 [Heard]: "));
-        transcribe_and_insert(dictation, state, status, input);
+        let dictation = Dictation::new(audio_path, &store.session(), Some("🎧 [Heard]: "));
+        transcribe_and_insert(dictation, store, status, input);
     } else {
         let started = utils::temp_path("listen", "wav")
             .map_err(Into::into)
@@ -121,12 +122,12 @@ pub fn handle_listen_click(
 /// Transcribe a dictation and append it to the input.
 fn transcribe_and_insert(
     dictation: Dictation,
-    state: &Rc<RefCell<AppState>>,
+    store: &Store,
     status: &StatusBar,
     input: &TextBuffer,
 ) {
     let (stt_provider, stt_key, stt_model) = {
-        let s = state.borrow();
+        let s = store.state();
         (
             s.settings.stt_provider,
             s.settings.active_stt_key().to_string(),
@@ -136,7 +137,7 @@ fn transcribe_and_insert(
     if stt_key.is_empty() {
         offer_retry(
             dictation,
-            state,
+            store,
             status,
             input,
             "Set STT API key in Settings",
@@ -146,13 +147,13 @@ fn transcribe_and_insert(
 
     status.busy("Transcribing…");
 
-    let state = state.clone();
+    let store = store.clone();
     let status = status.clone();
     let input = input.clone();
     let audio_path = dictation.path.clone();
 
     glib::spawn_future_local(async move {
-        let result = task::run(&state, dictation.scope, move || {
+        let result = task::run(&store, dictation.scope, move || {
             if !has_speech(&audio_path) {
                 return Ok(None);
             }
@@ -178,7 +179,7 @@ fn transcribe_and_insert(
                 });
                 status.clear();
             }
-            Some(Err(e)) => offer_retry(dictation, &state, &status, &input, &format!("{e:#}")),
+            Some(Err(e)) => offer_retry(dictation, &store, &status, &input, &format!("{e:#}")),
         }
     });
 }
@@ -203,13 +204,13 @@ fn has_speech(path: &Path) -> bool {
 /// for the chat it was made in.
 fn offer_retry(
     dictation: Dictation,
-    state: &Rc<RefCell<AppState>>,
+    store: &Store,
     status: &StatusBar,
     input: &TextBuffer,
     error: &str,
 ) {
-    let (state_c, status_c, input_c) = (state.clone(), status.clone(), input.clone());
+    let (store_c, status_c, input_c) = (store.clone(), status.clone(), input.clone());
     status.error_with_retry(error, move || {
-        transcribe_and_insert(dictation, &state_c, &status_c, &input_c);
+        transcribe_and_insert(dictation, &store_c, &status_c, &input_c);
     });
 }

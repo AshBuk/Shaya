@@ -6,16 +6,14 @@
 
 //! History View - Past conversations
 
-use crate::core::state::AppState;
+use crate::ui::store::Store;
 use adw::prelude::*;
 use gtk4::{Box as GtkBox, Button, PolicyType, ScrolledWindow};
 use libadwaita as adw;
 use libadwaita::prelude::MessageDialogExt;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// Build the history view
-pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
+pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
     let vbox = GtkBox::new(gtk4::Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
@@ -24,13 +22,13 @@ pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
     content.set_vexpand(true);
     vbox.append(&content);
 
-    rebuild_content(&content, &state);
+    rebuild_content(&content, &store);
 
     // Auto-refresh when view becomes visible
     let content_c = content.clone();
     stack.connect_visible_child_name_notify(move |s| {
         if s.visible_child_name().as_deref() == Some("history") {
-            rebuild_content(&content_c, &state);
+            rebuild_content(&content_c, &store);
         }
     });
 
@@ -38,15 +36,15 @@ pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
 }
 
 /// Rebuild history content (called on refresh)
-fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
+fn rebuild_content(container: &GtkBox, store: &Store) {
     // Clear existing children
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
 
-    let state_ref = state.borrow();
+    let state = store.state();
 
-    if state_ref.history.is_empty() {
+    if state.history.is_empty() {
         // Empty state (wrapped in scroll for resize)
         let status = adw::StatusPage::new();
         status.set_icon_name(Some("document-open-recent-symbolic"));
@@ -71,7 +69,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
         list.set_margin_end(12);
 
         // Iterate in reverse (newest first)
-        for conv in state_ref.history.iter().rev() {
+        for conv in state.history.iter().rev() {
             let row = adw::ActionRow::new();
             row.set_title(&conv.title);
             row.set_subtitle(&format!(
@@ -88,7 +86,7 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
 
             {
                 let conv_id = conv.id.clone();
-                let state_c = state.clone();
+                let store_c = store.clone();
                 let container_c = container.clone();
 
                 delete_btn.connect_clicked(move |btn| {
@@ -105,18 +103,13 @@ fn rebuild_content(container: &GtkBox, state: &Rc<RefCell<AppState>>) {
                     dialog.set_default_response(Some("cancel"));
 
                     let conv_id_c = conv_id.clone();
-                    let state_cc = state_c.clone();
+                    let store_cc = store_c.clone();
                     let container_cc = container_c.clone();
 
                     dialog.connect_response(None, move |d, response| {
                         if response == "delete" {
-                            let mut state_mut = state_cc.borrow_mut();
-                            state_mut.history.retain(|c| c.id != conv_id_c);
-                            if let Err(e) = state_mut.save() {
-                                tracing::error!("Failed to save after delete: {}", e);
-                            }
-                            drop(state_mut);
-                            rebuild_content(&container_cc, &state_cc);
+                            store_cc.update(|s| s.history.retain(|c| c.id != conv_id_c));
+                            rebuild_content(&container_cc, &store_cc);
                         }
                         d.close();
                     });

@@ -11,15 +11,14 @@
 //!
 //! See docs/OVERLAY_GUIDE.md for setup.
 
+use super::store::Store;
 use super::{header, layer_shell, theme, views};
 use crate::core::lock;
-use crate::core::state::AppState;
 use adw::prelude::*;
 use gtk4::gio::{self, ApplicationFlags};
 use gtk4::{glib, ApplicationWindow, Box as GtkBox, GestureDrag, Orientation, Overlay};
 use libadwaita as adw;
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const APP_ID: &str = "io.github.ashbuk.shaya";
@@ -27,7 +26,7 @@ const APP_ID: &str = "io.github.ashbuk.shaya";
 // Global references for SIGUSR1 handler
 thread_local! {
     static MAIN_WINDOW: RefCell<Option<ApplicationWindow>> = const { RefCell::new(None) };
-    static MAIN_STATE: RefCell<Option<Rc<RefCell<AppState>>>> = const { RefCell::new(None) };
+    static MAIN_STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
     static WINDOW_HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -45,10 +44,7 @@ pub fn run() -> anyhow::Result<()> {
         .flags(ApplicationFlags::NON_UNIQUE)
         .build();
 
-    app.connect_activate(|app| {
-        let state = Rc::new(RefCell::new(AppState::load()));
-        build_ui(app, state);
-    });
+    app.connect_activate(|app| build_ui(app, Store::load()));
 
     // SIGUSR1 handler: toggle window visibility
     #[cfg(unix)]
@@ -81,11 +77,11 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 /// Build the main UI
-fn build_ui(app: &adw::Application, state: Rc<RefCell<AppState>>) {
-    theme::init(&state.borrow().settings);
+fn build_ui(app: &adw::Application, store: Store) {
+    theme::init(&store.state().settings);
 
     let (window_width, window_height) = {
-        let s = state.borrow();
+        let s = store.state();
         (s.settings.window_width, s.settings.window_height)
     };
     let window = ApplicationWindow::builder()
@@ -101,14 +97,14 @@ fn build_ui(app: &adw::Application, state: Rc<RefCell<AppState>>) {
 
     // Store for SIGUSR1 handler
     MAIN_WINDOW.with(|w| *w.borrow_mut() = Some(window.clone()));
-    MAIN_STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
+    MAIN_STORE.with(|s| *s.borrow_mut() = Some(store.clone()));
 
     // Initialize layer-shell (stealth mode)
-    layer_shell::init(&window, &state.borrow().settings);
+    layer_shell::init(&window, &store.state().settings);
     install_window_actions(app, &window);
 
     // Apply saved appearance settings
-    apply_color_scheme(state.borrow().settings.dark_mode);
+    apply_color_scheme(store.state().settings.dark_mode);
 
     // The overlay is a transparent layer surface: it draws its own frame,
     // moves and resizes itself and can collapse to the orb. A normal window
@@ -121,17 +117,16 @@ fn build_ui(app: &adw::Application, state: Rc<RefCell<AppState>>) {
     main_box.set_overflow(gtk4::Overflow::Hidden);
 
     // Quit leaves the main loop at once, before a pending save would fire.
-    let autosave = views::settings::Autosave::new(state.clone());
     app.connect_shutdown({
-        let autosave = autosave.clone();
-        move |_| autosave.flush()
+        let store = store.clone();
+        move |_| store.flush()
     });
 
     // Create ViewStack first (needed by header for navigation)
-    let (stack, chat_shared) = build_view_stack(state.clone(), autosave);
+    let (stack, chat_shared) = build_view_stack(&store);
 
     // Header bar: inside the overlay panel, or the titlebar of a normal window
-    let header = header::build(&window, &stack, state.clone(), overlay_mode);
+    let header = header::build(&window, &stack, store.clone(), overlay_mode);
     if overlay_mode {
         window.add_css_class("overlay");
         main_box.add_css_class("floating");
@@ -147,15 +142,15 @@ fn build_ui(app: &adw::Application, state: Rc<RefCell<AppState>>) {
     main_box.append(&content_box);
 
     // Control panel (chat input)
-    let control_panel = build_control_panel(&window, &stack, state.clone(), chat_shared);
+    let control_panel = build_control_panel(&window, &stack, store.clone(), chat_shared);
     main_box.append(&control_panel);
 
     if overlay_mode {
         // Wrap in overlay for the resize handle
         let overlay = Overlay::new();
         overlay.set_child(Some(&main_box));
-        overlay.add_overlay(&build_resize_handle(&window, state.clone()));
-        super::orbit::install(&window, &overlay, &stack, state);
+        overlay.add_overlay(&build_resize_handle(&window, store.clone()));
+        super::orbit::install(&window, &overlay, &stack, store);
     } else {
         window.set_child(Some(&main_box));
     }
@@ -184,10 +179,7 @@ fn install_window_actions(app: &adw::Application, window: &ApplicationWindow) {
 
 /// Build ViewStack with all views. Its pages, in this order, are the sections
 /// every navigation shows (see `header::sections`).
-fn build_view_stack(
-    state: Rc<RefCell<AppState>>,
-    autosave: views::settings::Autosave,
-) -> (adw::ViewStack, views::chat::ChatSharedState) {
+fn build_view_stack(store: &Store) -> (adw::ViewStack, views::chat::ChatSharedState) {
     let stack = adw::ViewStack::new();
     stack.set_vexpand(true);
     let add = |child: &gtk4::Widget, name: &str, title: &str, icon: &str| {
@@ -196,10 +188,10 @@ fn build_view_stack(
             .set_icon_name(Some(icon));
     };
 
-    let (chat, chat_shared) = views::chat::build_content(state.clone());
+    let (chat, chat_shared) = views::chat::build_content(store.clone());
     add(chat.upcast_ref(), "chat", "Chat", "go-home-symbolic");
 
-    let meetings = views::meetings::build(state.clone(), &stack);
+    let meetings = views::meetings::build(store.clone(), &stack);
     add(
         meetings.upcast_ref(),
         "meetings",
@@ -207,7 +199,7 @@ fn build_view_stack(
         "media-record-symbolic",
     );
 
-    let history = views::history::build(state.clone(), &stack);
+    let history = views::history::build(store.clone(), &stack);
     add(
         history.upcast_ref(),
         "history",
@@ -215,7 +207,7 @@ fn build_view_stack(
         "document-open-recent-symbolic",
     );
 
-    let prompts = views::prompts::build(state.clone());
+    let prompts = views::prompts::build(store.clone());
     add(
         prompts.upcast_ref(),
         "prompts",
@@ -223,7 +215,7 @@ fn build_view_stack(
         "accessories-text-editor-symbolic",
     );
 
-    let cheatsheets = views::cheatsheets::build(state.clone());
+    let cheatsheets = views::cheatsheets::build(store.clone());
     add(
         cheatsheets.upcast_ref(),
         "cheatsheets",
@@ -231,7 +223,7 @@ fn build_view_stack(
         "text-x-generic-symbolic",
     );
 
-    let settings = views::settings::build(state.clone(), autosave);
+    let settings = views::settings::build(store.clone());
     add(
         settings.upcast_ref(),
         "settings",
@@ -246,7 +238,7 @@ fn build_view_stack(
 fn build_control_panel(
     window: &ApplicationWindow,
     stack: &adw::ViewStack,
-    state: Rc<RefCell<AppState>>,
+    store: Store,
     chat_shared: views::chat::ChatSharedState,
 ) -> GtkBox {
     let panel = GtkBox::new(Orientation::Vertical, 0);
@@ -255,7 +247,7 @@ fn build_control_panel(
     panel.set_margin_start(10);
     panel.set_margin_end(10);
 
-    panel.append(&views::chat::build_input(window, state, stack, chat_shared));
+    panel.append(&views::chat::build_input(window, store, stack, chat_shared));
 
     // Show only when chat view is active
     let panel_c = panel.clone();
@@ -267,7 +259,7 @@ fn build_control_panel(
 }
 
 /// Resize grip in the bottom-right corner of the overlay
-fn build_resize_handle(window: &ApplicationWindow, state: Rc<RefCell<AppState>>) -> GtkBox {
+fn build_resize_handle(window: &ApplicationWindow, store: Store) -> GtkBox {
     let handle = GtkBox::new(Orientation::Horizontal, 0);
     handle.add_css_class("resize-grip");
     handle.set_halign(gtk4::Align::End);
@@ -296,12 +288,10 @@ fn build_resize_handle(window: &ApplicationWindow, state: Rc<RefCell<AppState>>)
     let window_c = window.clone();
     drag.connect_drag_end(move |_, _, _| {
         let (w, h) = (window_c.width(), window_c.height());
-        let mut st = state.borrow_mut();
-        st.settings.window_width = w;
-        st.settings.window_height = h;
-        if let Err(e) = st.save() {
-            tracing::warn!("Failed to save window size: {}", e);
-        }
+        store.update(|s| {
+            s.settings.window_width = w;
+            s.settings.window_height = h;
+        });
     });
 
     handle.add_controller(drag);
@@ -338,10 +328,10 @@ fn show_window(window: &ApplicationWindow) {
     {
         use gtk4_layer_shell::LayerShell;
         if window.is_layer_window() {
-            MAIN_STATE.with(|s| {
-                if let Some(state) = s.borrow().as_ref() {
-                    let st = state.borrow();
-                    layer_shell::place(window, st.settings.window_x, st.settings.window_y);
+            MAIN_STORE.with(|s| {
+                if let Some(store) = s.borrow().as_ref() {
+                    let settings = &store.state().settings;
+                    layer_shell::place(window, settings.window_x, settings.window_y);
                 }
             });
         }

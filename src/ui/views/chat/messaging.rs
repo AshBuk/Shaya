@@ -11,7 +11,8 @@ use super::task::{self, ChatScope};
 use super::transcript::{image_texture, Transcript, SCREENSHOT_NOTE, SCREENSHOT_ONLY};
 use crate::core::api::LlmClient;
 use crate::core::capture;
-use crate::core::state::{AppState, ImageData, Message, Role};
+use crate::core::state::{ImageData, Message, Role};
+use crate::ui::store::Store;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -23,7 +24,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct ChatContext {
     pub input: TextBuffer,
-    pub state: Rc<RefCell<AppState>>,
+    pub store: Store,
     pub transcript: Transcript,
     pub status: StatusBar,
     pub send_btn: Button,
@@ -225,9 +226,9 @@ pub fn send_message(ctx: &ChatContext) {
     }
 
     let (route, system_prompt) = {
-        let s = ctx.state.borrow();
-        let has_images = has_attachment || s.current_messages.iter().any(|m| m.image.is_some());
-        (s.settings.chat_route(has_images), s.active_prompt())
+        let (state, chat) = (ctx.store.state(), ctx.store.session());
+        let has_images = has_attachment || chat.current_messages.iter().any(|m| m.image.is_some());
+        (state.settings.chat_route(has_images), state.active_prompt())
     };
     let image_notice = route.image_notice();
     if let Some(missing) = route.missing() {
@@ -248,13 +249,13 @@ pub fn send_message(ctx: &ChatContext) {
         _ => text.clone(),
     };
 
-    ctx.state.borrow_mut().current_messages.push(Message {
+    ctx.store.session_mut().current_messages.push(Message {
         role: Role::User,
         content: user_content,
         image: attached,
     });
 
-    ctx.transcript.update(&ctx.state.borrow());
+    ctx.transcript.update(&ctx.store.session());
     ctx.input.set_text("");
 
     ctx.send_btn.set_sensitive(false);
@@ -264,14 +265,17 @@ pub fn send_message(ctx: &ChatContext) {
     });
 
     let (messages, scope) = {
-        let state = ctx.state.borrow();
-        (state.current_messages.clone(), ChatScope::current(&state))
+        let session = ctx.store.session();
+        (
+            session.current_messages.clone(),
+            ChatScope::current(&session),
+        )
     };
     let user_message_index = messages.len() - 1;
     let ctx_c = ctx.clone();
 
     glib::spawn_future_local(async move {
-        let result = task::run(&ctx_c.state, scope, move || {
+        let result = task::run(&ctx_c.store, scope, move || {
             LlmClient::for_route(&route).chat(&messages, &system_prompt)
         })
         .await;
@@ -284,12 +288,12 @@ pub fn send_message(ctx: &ChatContext) {
         ctx_c.send_btn.set_sensitive(true);
         let failure = match result {
             Ok(response) => {
-                ctx_c.state.borrow_mut().current_messages.push(Message {
+                ctx_c.store.session_mut().current_messages.push(Message {
                     role: Role::Assistant,
                     content: response,
                     image: None,
                 });
-                ctx_c.transcript.update(&ctx_c.state.borrow());
+                ctx_c.transcript.update(&ctx_c.store.session());
                 ctx_c.status.clear();
                 return;
             }
@@ -311,12 +315,12 @@ fn restore_unsent_message(
     failure: &str,
 ) {
     {
-        let mut state = ctx.state.borrow_mut();
-        if index < state.current_messages.len() {
-            state.current_messages.remove(index);
+        let mut session = ctx.store.session_mut();
+        if index < session.current_messages.len() {
+            session.current_messages.remove(index);
         }
     }
-    ctx.transcript.update(&ctx.state.borrow());
+    ctx.transcript.update(&ctx.store.session());
     ctx.status.error(failure);
 
     // The input stays editable during a request and may hold a newer draft.

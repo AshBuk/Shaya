@@ -8,7 +8,7 @@
 
 use crate::core::audio::meet_recorder::{convert_meeting_to_opus, MeetingRecorder};
 use crate::core::meeting::{self, MeetingManager, MeetingStatus};
-use crate::core::state::AppState;
+use crate::ui::store::Store;
 use adw::prelude::*;
 use anyhow::Context;
 use gtk4::gio;
@@ -80,14 +80,14 @@ impl Drop for Running {
 #[derive(Clone)]
 struct MeetingList {
     container: GtkBox,
-    state: Rc<RefCell<AppState>>,
+    store: Store,
     operations: Operations,
     /// Why a row button did nothing. The rows it belongs to go with the next rebuild.
     notice: Label,
 }
 
 /// Build the meetings view
-pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
+pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
     let vbox = GtkBox::new(Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
@@ -96,7 +96,7 @@ pub fn build(state: Rc<RefCell<AppState>>, stack: &adw::ViewStack) -> GtkBox {
     let recorder: Rc<RefCell<Option<MeetingRecorder>>> = Rc::new(RefCell::new(None));
     let list = MeetingList {
         container: GtkBox::new(Orientation::Vertical, 0),
-        state,
+        store,
         operations: Operations::default(),
         notice: Label::new(None),
     };
@@ -141,16 +141,13 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
 
     let mic_toggle = adw::SwitchRow::new();
     mic_toggle.set_title("Microphone");
-    mic_toggle.set_active(list.state.borrow().settings.meeting_record_mic);
+    mic_toggle.set_active(list.store.state().settings.meeting_record_mic);
     mic_toggle.set_width_request(140);
 
     // Persist mic toggle state to disk
-    let state_c = list.state.clone();
+    let store = list.store.clone();
     mic_toggle.connect_active_notify(move |row| {
-        state_c.borrow_mut().settings.meeting_record_mic = row.is_active();
-        if let Err(e) = state_c.borrow().save() {
-            tracing::error!("Failed to save state: {}", e);
-        }
+        store.update(|s| s.settings.meeting_record_mic = row.is_active());
     });
 
     // AdwSwitchRow can only be placed into a GtkListBox
@@ -497,7 +494,7 @@ fn build_transcription_controls(
 
         transcribe_btn.connect_clicked(move |_| {
             let (stt_provider, stt_key, stt_model) = {
-                let s = list_c.state.borrow();
+                let s = list_c.store.state();
                 (
                     s.settings.stt_provider,
                     s.settings.active_stt_key().to_string(),
@@ -545,7 +542,7 @@ fn build_transcription_controls(
         let list_c = list.clone();
 
         analyze_btn.connect_clicked(move |_| {
-            let route = list_c.state.borrow().settings.chat_route(false);
+            let route = list_c.store.state().settings.chat_route(false);
             if let Some(missing) = route.missing() {
                 return list_c.show_notice(missing);
             }
