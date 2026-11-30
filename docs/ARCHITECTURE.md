@@ -70,6 +70,7 @@ Shaya/
 │   │   ├── audio/           # Capture, VAD, chunking, encoding
 │   │   ├── capture/         # Screenshot capture (multi-DE)
 │   │   ├── state/           # AppState, Session, Settings, persistence
+│   │   ├── history.rs       # Saved conversations, one file each
 │   │   ├── meeting.rs       # Meeting lifecycle, transcription, analysis
 │   │   ├── models.rs        # AI/STT model constants
 │   │   ├── lock.rs          # Single-instance lock + SIGUSR1 signaling
@@ -132,13 +133,18 @@ Single window containing ALL functionality. On Hyprland a layer rule blacks it o
 
 ## State Management
 
-`core::state` holds two kinds of state. `AppState` is what goes to `settings.json`: settings, history, prompts, active prompts and cheatsheets. `Session` lives only while the app runs: the open chat, its generation and the load error. `StateFile` reads and writes the file, and refuses to write when an unreadable file could not be moved aside.
+`core::state` holds two kinds of state. `AppState` is what goes to `settings.json`: settings, prompts, active prompts and cheatsheets. `Session` lives only while the app runs: the open chat, its generation, the ID of a failed Save to History and the load errors. `StateFile` reads and writes the file, and refuses to write when an unreadable file could not be moved aside.
 
-`ui::store::Store` owns both and is shared by the views. They read through `store.state()` and `store.session()` and change the saved state only through `store.update(|state| ...)`, which saves 500 ms after the last change. `store.save_now()` writes at once and returns the result, for the prompt and cheatsheet editors and Save to History. At exit the store writes any pending change. A borrow from `store.state()` must end before `update`.
+`core::history` keeps each saved conversation in its own file, so a settings change does not rewrite conversations and a broken settings file does not hide them. Loading skips a file it cannot read, keeps it on disk and reports it. A new conversation never takes the ID of an existing file, readable or not.
+
+`ui::store::Store` owns the state, the session and the history, and is shared by the views. They read through `store.state()` and `store.session()` and change the saved state only through `store.update(|state| ...)`, which saves 500 ms after the last change. `store.save_now()` writes at once and returns the result, for the prompt and cheatsheet editors. At exit the store writes any pending change. A borrow from `store.state()` must end before `update`.
+
+Conversations are read through `store.history()` and change through `store.save_conversation()` and `store.delete_conversation()`, which write at once and return the result. The list in memory changes only after its file did. A retry after a failed save writes the same conversation again instead of adding a second one.
 
 ### Persistence
 - **Config:** `~/.config/shaya/settings.json`
-- **Settings and history:** stored in `settings.json`
+- **Settings:** stored in `settings.json`
+- **History:** `~/.local/share/shaya/history/<id>.json`, one file per conversation
 - **Meetings data:** `~/.local/share/shaya/meetings/<meeting-id>/`
   - `metadata.json`
   - `transcript.txt`

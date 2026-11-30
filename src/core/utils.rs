@@ -56,6 +56,18 @@ fn unique_name(prefix: &str, extension: &str) -> String {
     format!("{prefix}_{}_{id}.{extension}", std::process::id())
 }
 
+/// `base`, or `base-2`, `base-3`… if `taken` already holds it: IDs come from the
+/// clock, and two made within one millisecond would collide.
+pub fn unique_id(base: String, taken: impl Fn(&str) -> bool) -> String {
+    let mut id = base.clone();
+    let mut n = 1;
+    while taken(&id) {
+        n += 1;
+        id = format!("{base}-{n}");
+    }
+    id
+}
+
 /// Replace `path` atomically with a file only the current user can read.
 /// A failure at any step leaves the previous file untouched.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -156,6 +168,13 @@ mod tests {
 
         assert_eq!(fs::read_to_string(path.join("kept")).unwrap(), "kept");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_taken_id_gets_the_next_free_suffix() {
+        let taken = ["a", "a-2"];
+        assert_eq!(unique_id("a".to_string(), |id| taken.contains(&id)), "a-3");
+        assert_eq!(unique_id("b".to_string(), |id| taken.contains(&id)), "b");
     }
 
     #[test]
