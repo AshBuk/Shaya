@@ -109,6 +109,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::{Mutex, MutexGuard};
+    use std::time::Instant;
 
     /// The save timer goes to the default main context, which only one thread may
     /// hold at a time, and tests run on several.
@@ -150,5 +151,51 @@ mod tests {
         fs::write(&path, "written elsewhere").unwrap();
         store.flush();
         assert_eq!(fs::read_to_string(&path).unwrap(), "written elsewhere");
+    }
+
+    /// Run the main context for `time`, so due timers fire.
+    fn run_for(time: Duration) {
+        let context = glib::MainContext::default();
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            context.iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_burst_of_changes_is_written_once_after_the_last() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = store_in(&dir);
+
+        store.update(|s| s.settings.groq_api_key = "first".to_string());
+        run_for(SAVE_DELAY / 2);
+        store.update(|s| s.settings.groq_api_key = "second".to_string());
+        // Past the deadline of the first change: its save was replaced.
+        run_for(SAVE_DELAY * 3 / 4);
+        assert!(!path.exists());
+
+        run_for(SAVE_DELAY);
+        let saved = StateFile::load(path).state;
+        assert_eq!(saved.settings.groq_api_key, "second");
+    }
+
+    #[test]
+    fn a_failed_write_stays_pending_and_flush_retries_it() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = store_in(&dir);
+        // Renaming a file over a non-empty directory always fails.
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("blocker"), "").unwrap();
+
+        store.update(|s| s.settings.groq_api_key = "key".to_string());
+        assert!(store.save_now().is_err());
+
+        fs::remove_dir_all(&path).unwrap();
+        store.flush();
+        let saved = StateFile::load(path).state;
+        assert_eq!(saved.settings.groq_api_key, "key");
     }
 }
