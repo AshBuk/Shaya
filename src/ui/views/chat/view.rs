@@ -416,7 +416,7 @@ pub fn build_input(
         let store = store.clone();
         move || {
             let state = store.state();
-            let model = display_name(state.settings.active_model());
+            let model = display_name(&state.settings.active_llm().model);
             model_label.set_text(model);
             empty.refresh(&state.settings);
         }

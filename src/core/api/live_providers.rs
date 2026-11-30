@@ -10,7 +10,10 @@ use super::{list_models, ChatOptions, LlmClient, WhisperClient};
 use crate::core::models::{
     models_for_provider, stt_models_for_provider, DEFAULT_GROQ_STT_MODEL, DEFAULT_OPENAI_STT_MODEL,
 };
-use crate::core::state::{AiProvider, ChatRoute, ImageData, Message, Role, Settings, SttProvider};
+use crate::core::state::{
+    AiProvider, ChatRoute, CompatibleConfig, ImageData, Message, ProviderConfig, Role, Settings,
+    SttProvider,
+};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -33,13 +36,15 @@ fn key(variable: &str) -> Option<String> {
 }
 
 fn with_provider(provider: AiProvider) -> Settings {
-    Settings {
+    let mut settings = Settings {
         provider,
-        groq_api_key: std::env::var("GROQ_API_KEY").unwrap_or_default(),
-        openai_api_key: std::env::var("OPENAI_API_KEY").unwrap_or_default(),
-        anthropic_api_key: std::env::var("ANTHROPIC_API_KEY").unwrap_or_default(),
         ..Settings::default()
-    }
+    };
+    let env = |name| std::env::var(name).unwrap_or_default();
+    settings.groq.api_key = env("GROQ_API_KEY");
+    settings.openai.api_key = env("OPENAI_API_KEY");
+    settings.anthropic.api_key = env("ANTHROPIC_API_KEY");
+    settings
 }
 
 fn message(content: &str, image: Option<ImageData>) -> Message {
@@ -116,9 +121,14 @@ fn openai_compatible_chat() {
     let models = list_models(&base_url, &api_key).expect("model list");
     let settings = Settings {
         provider: AiProvider::OpenAICompatible,
-        compatible_base_url: base_url,
-        compatible_api_key: api_key,
-        compatible_model: models.first().expect("a served model").clone(),
+        compatible: CompatibleConfig {
+            config: ProviderConfig {
+                api_key,
+                model: models.first().expect("a served model").clone(),
+            },
+            base_url,
+            vision: true,
+        },
         ..Settings::default()
     };
     check_text_and_image(&settings, LIMITS);
