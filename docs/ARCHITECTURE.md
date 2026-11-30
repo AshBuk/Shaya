@@ -135,6 +135,8 @@ Single window containing ALL functionality. On Hyprland a layer rule blacks it o
 
 `core::state` holds two kinds of state. `AppState` is what goes to `settings.json`: settings, prompts, active prompts and cheatsheets. `Session` lives only while the app runs: the open chat, its generation, the ID of a failed Save to History and the load errors. `StateFile` reads and writes the file, and refuses to write when an unreadable file could not be moved aside.
 
+In `Settings` each provider keeps its API key and model together in a `ProviderConfig`, and the OpenAI-compatible server adds its URL and whether its model reads images. Chat and speech-to-text keys stay apart even for the same provider. `llm()` and `stt()` return the config of a provider, `active_llm()` and `active_stt()` that of the selected one. A config without a model takes the provider's default on load.
+
 `core::history` keeps each saved conversation in its own file, so a settings change does not rewrite conversations and a broken settings file does not hide them. Loading skips a file it cannot read, keeps it on disk and reports it. A new conversation never takes the ID of an existing file, readable or not.
 
 `ui::store::Store` owns the state, the session and the history, and is shared by the views. They read through `store.state()` and `store.session()` and change the saved state only through `store.update(|state| ...)`, which saves 500 ms after the last change. `store.save_now()` writes at once and returns the result, for the prompt and cheatsheet editors. At exit the store writes any pending change. A borrow from `store.state()` must end before `update`.
