@@ -106,7 +106,7 @@ fn start(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
 
     let chunk_secs = {
         let state = ctx.store.state();
-        if state.settings.active_stt_key().is_empty() {
+        if state.settings.active_stt().api_key.is_empty() {
             ctx.status.error("Set STT API key in Settings");
             return;
         }
@@ -297,8 +297,8 @@ fn process_chunk(
         let state = ctx.store.state();
         (
             state.settings.stt_provider,
-            state.settings.active_stt_key().to_string(),
-            state.settings.active_stt_model().to_string(),
+            state.settings.active_stt().api_key.clone(),
+            state.settings.active_stt().model.clone(),
         )
     };
 

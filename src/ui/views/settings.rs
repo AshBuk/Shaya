@@ -10,7 +10,9 @@ use crate::core::api::list_models;
 use crate::core::models::{
     default_vision_model, models_for_provider, stt_models_for_provider, ModelInfo,
 };
-use crate::core::state::{AiProvider, SttProvider, LIVE_CHUNK_MAX_SECS, LIVE_CHUNK_MIN_SECS};
+use crate::core::state::{
+    AiProvider, ProviderConfig, Settings, SttProvider, LIVE_CHUNK_MAX_SECS, LIVE_CHUNK_MIN_SECS,
+};
 use crate::ui::store::Store;
 use adw::prelude::*;
 use gtk4::{gio, glib, Box as GtkBox, PolicyType, ScrolledWindow, StringList};
@@ -141,51 +143,93 @@ fn stt_choices(provider: SttProvider) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Rows that only an OpenAI-compatible server uses, and the labels that differ for it
+/// API key and model of the selected provider. Showing another provider
+/// fills the rows without writing them back to its config.
+#[derive(Clone)]
+struct ConfigRows {
+    api_key: adw::PasswordEntryRow,
+    model: ModelPicker,
+    syncing: Rc<Cell<bool>>,
+}
+
+impl ConfigRows {
+    fn new(group: &adw::PreferencesGroup, key_title: &str, model_title: &str) -> Self {
+        let api_key = adw::PasswordEntryRow::new();
+        api_key.set_title(key_title);
+        group.add(&api_key);
+        Self {
+            api_key,
+            model: ModelPicker::new(group, model_title),
+            syncing: Rc::default(),
+        }
+    }
+
+    fn show(&self, config: &ProviderConfig, choices: Vec<(String, String)>) {
+        self.syncing.set(true);
+        self.api_key.set_text(&config.api_key);
+        self.syncing.set(false);
+        self.model.show(choices, &config.model);
+    }
+
+    /// Write edits to the config `active` selects, which follows the provider row.
+    fn connect_changed(&self, store: &Store, active: fn(&mut Settings) -> &mut ProviderConfig) {
+        let store_c = store.clone();
+        let syncing = self.syncing.clone();
+        self.api_key.connect_changed(move |row| {
+            if !syncing.get() {
+                store_c.update(|s| active(&mut s.settings).api_key = row.text().to_string());
+            }
+        });
+        let store = store.clone();
+        self.model.connect_changed(move |id| {
+            store.update(|s| active(&mut s.settings).model = id.to_string());
+        });
+    }
+}
+
+/// Rows of the LLM provider, with those only an OpenAI-compatible server uses
 #[derive(Clone)]
 struct ServerRows {
     base_url: adw::EntryRow,
-    api_key: adw::PasswordEntryRow,
     vision: adw::SwitchRow,
-    model: ModelPicker,
+    config: ConfigRows,
 }
 
 impl ServerRows {
-    /// Show the rows for `provider` and offer its models: a server is asked for its own.
+    /// Show the rows for the selected provider and offer its models: a server is asked for its own.
     fn show(&self, store: &Store) {
-        let settings = &store.state().settings;
-        let server = settings.provider == AiProvider::OpenAICompatible;
+        let (provider, config) = {
+            let settings = &store.state().settings;
+            (settings.provider, settings.active_llm().clone())
+        };
+        let server = provider == AiProvider::OpenAICompatible;
         self.base_url.set_visible(server);
         self.vision.set_visible(server);
-        self.api_key.set_show_apply_button(server);
-        self.api_key.set_title(if server {
+        let api_key = &self.config.api_key;
+        api_key.set_show_apply_button(server);
+        api_key.set_title(if server {
             "API Key (optional)"
         } else {
             "API Key"
         });
-        self.model
-            .show(llm_choices(settings.provider), settings.active_model());
+        self.config.show(&config, llm_choices(provider));
         if server {
             self.load_models(store);
         } else {
-            self.model.list.set_subtitle(VISION_HINT);
+            self.config.model.list.set_subtitle(VISION_HINT);
         }
     }
 
     /// Ask the server for its models. A reply for a URL that is no longer set is dropped.
     fn load_models(&self, store: &Store) {
         let (base_url, api_key) = {
-            let settings = &store.state().settings;
-            (
-                settings.compatible_base_url.clone(),
-                settings.compatible_api_key.clone(),
-            )
+            let server = &store.state().settings.compatible;
+            (server.base_url.clone(), server.config.api_key.clone())
         };
-        self.model
-            .list
-            .set_subtitle(&format!("Asking {base_url} for its models…"));
+        let list = &self.config.model.list;
+        list.set_subtitle(&format!("Asking {base_url} for its models…"));
 
-        let rows = self.clone();
+        let model = self.config.model.clone();
         let store = store.clone();
         glib::spawn_future_local(async move {
             let url = base_url.clone();
@@ -193,366 +237,343 @@ impl ServerRows {
             let current = {
                 let settings = &store.state().settings;
                 if settings.provider != AiProvider::OpenAICompatible
-                    || settings.compatible_base_url != base_url
+                    || settings.compatible.base_url != base_url
                 {
                     return;
                 }
-                settings.compatible_model.clone()
+                settings.compatible.config.model.clone()
             };
             // Without a list the ID row stays, so the user can still type one.
             let ids = match result {
                 Ok(Ok(ids)) if !ids.is_empty() => ids,
                 Ok(Ok(_)) => {
                     let note = "The server lists no models. Enter the ID below";
-                    return rows.model.list.set_subtitle(note);
+                    return model.list.set_subtitle(note);
                 }
                 Ok(Err(e)) => {
                     let note = format!("{e}. Fix the URL or enter the ID below");
-                    return rows.model.list.set_subtitle(&note);
+                    return model.list.set_subtitle(&note);
                 }
-                Err(_) => return rows.model.list.set_subtitle("Model list failed"),
+                Err(_) => return model.list.set_subtitle("Model list failed"),
             };
-            rows.model
-                .list
-                .set_subtitle(&format!("Served by {base_url}"));
+            model.list.set_subtitle(&format!("Served by {base_url}"));
             // A fresh setup, or a model this server does not have: take its first one.
             let current = if ids.contains(&current) {
                 current
             } else {
                 let first = ids[0].clone();
-                store.update(|s| s.settings.compatible_model = first.clone());
+                store.update(|s| s.settings.compatible.config.model = first.clone());
                 first
             };
-            rows.model.show_served(ids, &current);
+            model.show_served(ids, &current);
         });
     }
 }
 
-/// Build the settings view
-pub fn build(store: Store) -> GtkBox {
-    let vbox = GtkBox::new(gtk4::Orientation::Vertical, 0);
-    let page = adw::PreferencesPage::new();
+/// A list of providers with `current` selected
+fn choice_row<T: Copy + PartialEq>(
+    title: &str,
+    all: &[T],
+    current: T,
+    name: fn(T) -> &'static str,
+) -> adw::ComboRow {
+    let row = adw::ComboRow::new();
+    row.set_title(title);
+    let names: Vec<&str> = all.iter().map(|&p| name(p)).collect();
+    row.set_model(Some(&StringList::new(&names)));
+    let idx = all.iter().position(|&p| p == current).unwrap_or(0);
+    row.set_selected(idx as u32);
+    row
+}
 
-    // Guard flag to prevent recursive updates when switching provider
-    let updating = Rc::new(Cell::new(false));
+fn switch_row(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
+    let row = adw::SwitchRow::new();
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    row.set_active(active);
+    row
+}
 
-    // AI Provider group
-    let ai_group = adw::PreferencesGroup::new();
-    ai_group.set_title("AI Provider");
+/// A slider row. `format` shows the value beside it.
+fn scale_row(
+    title: &str,
+    subtitle: &str,
+    (min, max, step): (f64, f64, f64),
+    value: f64,
+    format: fn(f64) -> String,
+) -> (adw::ActionRow, gtk4::Scale) {
+    let row = adw::ActionRow::new();
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, min, max, step);
+    scale.set_value(value);
+    scale.set_draw_value(true);
+    scale.set_value_pos(gtk4::PositionType::Right);
+    scale.set_hexpand(true);
+    scale.set_width_request(200);
+    scale.set_format_value_func(move |_, value| format(value));
+    row.add_suffix(&scale);
+    row.set_activatable_widget(Some(&scale));
+    (row, scale)
+}
 
-    // Provider selector
-    let provider_row = adw::ComboRow::new();
-    provider_row.set_title("Provider");
-    let provider_names: Vec<&str> = AiProvider::ALL.iter().map(|p| p.display_name()).collect();
-    provider_row.set_model(Some(&StringList::new(&provider_names)));
-    let current_provider = store.state().settings.provider;
-    let provider_idx = AiProvider::ALL
-        .iter()
-        .position(|&p| p == current_provider)
-        .unwrap_or(0);
-    provider_row.set_selected(provider_idx as u32);
-    ai_group.add(&provider_row);
-
-    // Server URL, for an OpenAI-compatible provider only
-    let base_url_row = adw::EntryRow::new();
-    base_url_row.set_title("Server URL");
-    base_url_row.set_show_apply_button(true);
-    base_url_row.set_text(&store.state().settings.compatible_base_url);
-    ai_group.add(&base_url_row);
-
-    // API Key (shows key for selected provider)
-    let api_key_row = adw::PasswordEntryRow::new();
-    api_key_row.set_text(store.state().settings.active_api_key());
-    ai_group.add(&api_key_row);
-
-    // Model selection (shows models for selected provider)
-    let model_picker = ModelPicker::new(&ai_group, "Model");
-
-    let vision_row = adw::SwitchRow::new();
-    vision_row.set_title("Reads Images");
-    vision_row.set_subtitle("Off sends screenshots to the image model below");
-    vision_row.set_active(store.state().settings.compatible_vision);
-    ai_group.add(&vision_row);
-
-    let server_rows = ServerRows {
-        base_url: base_url_row.clone(),
-        api_key: api_key_row.clone(),
-        vision: vision_row.clone(),
-        model: model_picker.clone(),
+fn ai_provider_group(store: &Store) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("AI Provider");
+    let (provider, server) = {
+        let settings = &store.state().settings;
+        (settings.provider, settings.compatible.clone())
     };
-    server_rows.show(&store);
+
+    let provider_row = choice_row(
+        "Provider",
+        &AiProvider::ALL,
+        provider,
+        AiProvider::display_name,
+    );
+    group.add(&provider_row);
+
+    let base_url = adw::EntryRow::new();
+    base_url.set_title("Server URL");
+    base_url.set_show_apply_button(true);
+    base_url.set_text(&server.base_url);
+    group.add(&base_url);
+
+    let config = ConfigRows::new(&group, "API Key", "Model");
+
+    let vision = switch_row(
+        "Reads Images",
+        "Off sends screenshots to the image model below",
+        server.vision,
+    );
+    group.add(&vision);
+
+    let rows = ServerRows {
+        base_url,
+        vision,
+        config,
+    };
+    rows.show(store);
+    rows.config.connect_changed(store, Settings::active_llm_mut);
 
     let store_c = store.clone();
-    base_url_row.connect_changed(move |row| {
-        store_c.update(|s| s.settings.compatible_base_url = row.text().trim().to_string());
+    rows.base_url.connect_changed(move |row| {
+        store_c.update(|s| s.settings.compatible.base_url = row.text().trim().to_string());
     });
 
     // Applying the URL or the key asks the server for its models again.
-    let store_c = store.clone();
-    let rows_c = server_rows.clone();
-    base_url_row.connect_apply(move |_| rows_c.load_models(&store_c));
+    for row in [
+        rows.base_url.upcast_ref::<adw::EntryRow>(),
+        rows.config.api_key.upcast_ref(),
+    ] {
+        let (store, rows) = (store.clone(), rows.clone());
+        row.connect_apply(move |_| rows.load_models(&store));
+    }
 
     let store_c = store.clone();
-    let rows_c = server_rows.clone();
-    api_key_row.connect_apply(move |_| rows_c.load_models(&store_c));
-
-    let store_c = store.clone();
-    let updating_c = updating.clone();
-    api_key_row.connect_changed(move |row| {
-        if updating_c.get() {
-            return;
-        }
-        store_c.update(|s| s.settings.set_active_api_key(row.text().to_string()));
+    rows.vision.connect_active_notify(move |row| {
+        store_c.update(|s| s.settings.compatible.vision = row.is_active());
     });
 
-    let store_c = store.clone();
-    model_picker.connect_changed(move |id| {
-        store_c.update(|s| s.settings.set_active_model(id.to_string()));
-    });
-
-    let store_c = store.clone();
-    vision_row.connect_active_notify(move |row| {
-        store_c.update(|s| s.settings.compatible_vision = row.is_active());
-    });
-
-    // Wire provider selector to update API key + model dynamically
-    let store_c = store.clone();
-    let updating_c = updating.clone();
+    let store = store.clone();
     provider_row.connect_selected_notify(move |row| {
-        let idx = row.selected() as usize;
-        let provider = AiProvider::ALL.get(idx).copied().unwrap_or_default();
-
-        updating_c.set(true);
-        store_c.update(|s| s.settings.provider = provider);
-        let api_key = store_c.state().settings.active_api_key().to_string();
-        server_rows.api_key.set_text(&api_key);
-        server_rows.show(&store_c);
-        updating_c.set(false);
+        let provider = AiProvider::ALL
+            .get(row.selected() as usize)
+            .copied()
+            .unwrap_or_default();
+        store.update(|s| s.settings.provider = provider);
+        rows.show(&store);
     });
 
-    page.add(&ai_group);
+    group
+}
 
-    // Model for requests with images when the selected model cannot read them
-    let vision_group = adw::PreferencesGroup::new();
-    vision_group.set_title("Image Model");
-    vision_group.set_description(Some(
+/// Model for requests with images when the selected model cannot read them
+fn image_model_group(store: &Store) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Image Model");
+    group.set_description(Some(
         "Used when the selected model cannot read images. It uses the API key of its \
          provider: select that provider above to enter the key.",
     ));
+    let (provider, model) = {
+        let settings = &store.state().settings;
+        (
+            settings.vision_fallback_provider,
+            settings.vision_fallback_model.clone(),
+        )
+    };
 
-    let vision_provider_row = adw::ComboRow::new();
-    vision_provider_row.set_title("Provider");
-    let cloud_names: Vec<&str> = AiProvider::CLOUD.iter().map(|p| p.display_name()).collect();
-    vision_provider_row.set_model(Some(&StringList::new(&cloud_names)));
-    let current_vision_provider = store.state().settings.vision_fallback_provider;
-    let vision_provider_idx = AiProvider::CLOUD
-        .iter()
-        .position(|&p| p == current_vision_provider)
-        .unwrap_or(0);
-    vision_provider_row.set_selected(vision_provider_idx as u32);
-    vision_group.add(&vision_provider_row);
-
-    let vision_picker = ModelPicker::new(&vision_group, "Model");
-    vision_picker.show(
-        vision_choices(current_vision_provider),
-        &store.state().settings.vision_fallback_model,
+    let provider_row = choice_row(
+        "Provider",
+        &AiProvider::CLOUD,
+        provider,
+        AiProvider::display_name,
     );
+    group.add(&provider_row);
+
+    let picker = ModelPicker::new(&group, "Model");
+    picker.show(vision_choices(provider), &model);
 
     let store_c = store.clone();
-    vision_picker.connect_changed(move |id| {
+    picker.connect_changed(move |id| {
         store_c.update(|s| s.settings.vision_fallback_model = id.to_string());
     });
 
-    let store_c = store.clone();
-    let vision_picker_c = vision_picker.clone();
-    vision_provider_row.connect_selected_notify(move |row| {
-        let idx = row.selected() as usize;
-        let provider = AiProvider::CLOUD.get(idx).copied().unwrap_or_default();
+    let store = store.clone();
+    provider_row.connect_selected_notify(move |row| {
+        let provider = AiProvider::CLOUD
+            .get(row.selected() as usize)
+            .copied()
+            .unwrap_or_default();
         let model = default_vision_model(provider);
-        store_c.update(|s| {
+        store.update(|s| {
             s.settings.vision_fallback_provider = provider;
             s.settings.vision_fallback_model = model.to_string();
         });
-        vision_picker_c.show(vision_choices(provider), model);
+        picker.show(vision_choices(provider), model);
     });
 
-    page.add(&vision_group);
+    group
+}
 
-    // STT Provider group
-    let stt_group = adw::PreferencesGroup::new();
-    stt_group.set_title("Speech-to-Text");
+fn stt_group(store: &Store) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Speech-to-Text");
+    let (provider, config) = {
+        let settings = &store.state().settings;
+        (settings.stt_provider, settings.active_stt().clone())
+    };
 
-    let stt_updating = Rc::new(Cell::new(false));
-
-    // STT Provider selector
-    let stt_provider_row = adw::ComboRow::new();
-    stt_provider_row.set_title("STT Provider");
-    let stt_provider_names: Vec<&str> = SttProvider::ALL.iter().map(|p| p.display_name()).collect();
-    stt_provider_row.set_model(Some(&StringList::new(&stt_provider_names)));
-    let current_stt_provider = store.state().settings.stt_provider;
-    let stt_provider_idx = SttProvider::ALL
-        .iter()
-        .position(|&p| p == current_stt_provider)
-        .unwrap_or(0);
-    stt_provider_row.set_selected(stt_provider_idx as u32);
-    stt_group.add(&stt_provider_row);
-
-    // STT API Key
-    let stt_key_row = adw::PasswordEntryRow::new();
-    stt_key_row.set_title("STT API Key");
-    stt_key_row.set_text(store.state().settings.active_stt_key());
-
-    let store_c = store.clone();
-    let stt_updating_c = stt_updating.clone();
-    stt_key_row.connect_changed(move |row| {
-        if stt_updating_c.get() {
-            return;
-        }
-        store_c.update(|s| s.settings.set_active_stt_key(row.text().to_string()));
-    });
-    stt_group.add(&stt_key_row);
-
-    // STT Model
-    let stt_model_picker = ModelPicker::new(&stt_group, "STT Model");
-    stt_model_picker.show(
-        stt_choices(current_stt_provider),
-        store.state().settings.active_stt_model(),
+    let provider_row = choice_row(
+        "STT Provider",
+        &SttProvider::ALL,
+        provider,
+        SttProvider::display_name,
     );
+    group.add(&provider_row);
 
-    let store_c = store.clone();
-    stt_model_picker.connect_changed(move |id| {
-        store_c.update(|s| s.settings.set_active_stt_model(id.to_string()));
+    let rows = ConfigRows::new(&group, "STT API Key", "STT Model");
+    rows.show(&config, stt_choices(provider));
+    rows.connect_changed(store, Settings::active_stt_mut);
+
+    let store = store.clone();
+    provider_row.connect_selected_notify(move |row| {
+        let provider = SttProvider::ALL
+            .get(row.selected() as usize)
+            .copied()
+            .unwrap_or_default();
+        store.update(|s| s.settings.stt_provider = provider);
+        let config = store.state().settings.active_stt().clone();
+        rows.show(&config, stt_choices(provider));
     });
 
-    page.add(&stt_group);
+    group
+}
 
-    // Live Assistant group
-    let live_group = adw::PreferencesGroup::new();
-    live_group.set_title("Live Assistant");
+fn live_group(store: &Store) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Live Assistant");
+    let (chunk_secs, auto_suggest, debug) = {
+        let settings = &store.state().settings;
+        (
+            settings.effective_live_chunk_secs(),
+            settings.live_auto_suggest,
+            settings.live_debug_transcript,
+        )
+    };
 
-    let chunk_row = adw::ActionRow::new();
-    chunk_row.set_title("Chunk Duration");
-    chunk_row.set_subtitle("System audio chunk size in seconds\nGroq bills a minimum of 10s");
-    let chunk_scale = gtk4::Scale::with_range(
-        gtk4::Orientation::Horizontal,
-        LIVE_CHUNK_MIN_SECS as f64,
-        LIVE_CHUNK_MAX_SECS as f64,
-        1.0,
+    let (chunk_row, chunk_scale) = scale_row(
+        "Chunk Duration",
+        "System audio chunk size in seconds\nGroq bills a minimum of 10s",
+        (LIVE_CHUNK_MIN_SECS as f64, LIVE_CHUNK_MAX_SECS as f64, 1.0),
+        chunk_secs as f64,
+        |value| format!("{value:.0}s"),
     );
-    chunk_scale.set_value(store.state().settings.effective_live_chunk_secs() as f64);
-    chunk_scale.set_draw_value(true);
-    chunk_scale.set_value_pos(gtk4::PositionType::Right);
-    chunk_scale.set_hexpand(true);
-    chunk_scale.set_width_request(200);
-    chunk_scale.set_format_value_func(|_, value| format!("{:.0}s", value));
-
     let store_c = store.clone();
     chunk_scale.connect_value_changed(move |scale| {
         let value = (scale.value().round() as u64).clamp(LIVE_CHUNK_MIN_SECS, LIVE_CHUNK_MAX_SECS);
         store_c.update(|s| s.settings.live_chunk_secs = value);
     });
-    chunk_row.add_suffix(&chunk_scale);
-    chunk_row.set_activatable_widget(Some(&chunk_scale));
-    live_group.add(&chunk_row);
+    group.add(&chunk_row);
 
-    // Wire STT provider selector after chunk controls exist.
-    let store_c = store.clone();
-    let stt_key_c = stt_key_row.clone();
-    let stt_model_c = stt_model_picker.clone();
-    let stt_updating_c = stt_updating.clone();
-    stt_provider_row.connect_selected_notify(move |row| {
-        let idx = row.selected() as usize;
-        let provider = SttProvider::ALL.get(idx).copied().unwrap_or_default();
-
-        stt_updating_c.set(true);
-        store_c.update(|s| s.settings.stt_provider = provider);
-        let (key, model) = {
-            let settings = &store_c.state().settings;
-            let key = settings.active_stt_key().to_string();
-            (key, settings.active_stt_model().to_string())
-        };
-        stt_key_c.set_text(&key);
-        stt_model_c.show(stt_choices(provider), &model);
-        stt_updating_c.set(false);
-    });
-
-    let auto_suggest_row = adw::SwitchRow::new();
-    auto_suggest_row.set_title("Auto Suggest");
-    auto_suggest_row.set_subtitle("Answer automatically after speech pauses");
-    auto_suggest_row.set_active(store.state().settings.live_auto_suggest);
-
+    let auto_suggest_row = switch_row(
+        "Auto Suggest",
+        "Answer automatically after speech pauses",
+        auto_suggest,
+    );
     let store_c = store.clone();
     auto_suggest_row.connect_active_notify(move |row| {
         store_c.update(|s| s.settings.live_auto_suggest = row.is_active());
     });
-    live_group.add(&auto_suggest_row);
+    group.add(&auto_suggest_row);
 
-    let debug_row = adw::SwitchRow::new();
-    debug_row.set_title("Transcript Debug");
-    debug_row.set_subtitle("Show recent live transcript in the chat status area");
-    debug_row.set_active(store.state().settings.live_debug_transcript);
-
-    let store_c = store.clone();
+    let debug_row = switch_row(
+        "Transcript Debug",
+        "Show recent live transcript in the chat status area",
+        debug,
+    );
+    let store = store.clone();
     debug_row.connect_active_notify(move |row| {
-        store_c.update(|s| s.settings.live_debug_transcript = row.is_active());
+        store.update(|s| s.settings.live_debug_transcript = row.is_active());
     });
-    live_group.add(&debug_row);
+    group.add(&debug_row);
 
-    page.add(&live_group);
+    group
+}
 
-    // Appearance group
-    let appearance_group = adw::PreferencesGroup::new();
-    appearance_group.set_title("Appearance");
+fn appearance_group(store: &Store) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Appearance");
+    let (dark_mode, opacity) = {
+        let settings = &store.state().settings;
+        (settings.dark_mode, settings.window_opacity)
+    };
 
-    let dark_mode_row = adw::SwitchRow::new();
-    dark_mode_row.set_title("Dark Mode");
-    dark_mode_row.set_subtitle("Use dark theme");
-    dark_mode_row.set_active(store.state().settings.dark_mode);
-
+    let dark_mode_row = switch_row("Dark Mode", "Use dark theme", dark_mode);
     let store_c = store.clone();
     dark_mode_row.connect_active_notify(move |row| {
         let is_dark = row.is_active();
         store_c.update(|s| s.settings.dark_mode = is_dark);
-
-        // Apply theme immediately
         if let Some(display) = gtk4::gdk::Display::default() {
-            let style_manager = adw::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(if is_dark {
+            adw::StyleManager::for_display(&display).set_color_scheme(if is_dark {
                 adw::ColorScheme::ForceDark
             } else {
                 adw::ColorScheme::ForceLight
             });
         }
-        crate::ui::theme::apply(is_dark, store_c.state().settings.window_opacity);
+        let opacity = store_c.state().settings.window_opacity;
+        crate::ui::theme::apply(is_dark, opacity);
     });
+    group.add(&dark_mode_row);
 
-    appearance_group.add(&dark_mode_row);
-
-    // Background opacity
-    let opacity_row = adw::ActionRow::new();
-    opacity_row.set_title("Background Opacity");
-    opacity_row.set_subtitle("Text stays fully opaque");
-
-    let opacity_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.3, 1.0, 0.05);
-    opacity_scale.set_value(store.state().settings.window_opacity);
-    opacity_scale.set_draw_value(true);
-    opacity_scale.set_value_pos(gtk4::PositionType::Right);
-    opacity_scale.set_hexpand(true);
-    opacity_scale.set_width_request(200);
-    opacity_scale.set_format_value_func(|_, value| format!("{:.0}%", value * 100.0));
-
-    let store_c = store.clone();
+    let (opacity_row, opacity_scale) = scale_row(
+        "Background Opacity",
+        "Text stays fully opaque",
+        (0.3, 1.0, 0.05),
+        opacity,
+        |value| format!("{:.0}%", value * 100.0),
+    );
+    let store = store.clone();
     opacity_scale.connect_value_changed(move |scale| {
         let opacity = scale.value();
-        store_c.update(|s| s.settings.window_opacity = opacity);
-        crate::ui::theme::apply(store_c.state().settings.dark_mode, opacity);
+        store.update(|s| s.settings.window_opacity = opacity);
+        let dark_mode = store.state().settings.dark_mode;
+        crate::ui::theme::apply(dark_mode, opacity);
     });
+    group.add(&opacity_row);
 
-    opacity_row.add_suffix(&opacity_scale);
-    opacity_row.set_activatable_widget(Some(&opacity_scale));
-    appearance_group.add(&opacity_row);
+    group
+}
 
-    page.add(&appearance_group);
+/// Build the settings view
+pub fn build(store: Store) -> GtkBox {
+    let page = adw::PreferencesPage::new();
+    page.add(&ai_provider_group(&store));
+    page.add(&image_model_group(&store));
+    page.add(&stt_group(&store));
+    page.add(&live_group(&store));
+    page.add(&appearance_group(&store));
 
     // Wrap in ScrolledWindow to allow vertical resize
     let scroll = ScrolledWindow::builder()
@@ -562,6 +583,7 @@ pub fn build(store: Store) -> GtkBox {
         .child(&page)
         .build();
 
+    let vbox = GtkBox::new(gtk4::Orientation::Vertical, 0);
     vbox.append(&scroll);
     vbox
 }

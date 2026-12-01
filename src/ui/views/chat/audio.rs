@@ -130,8 +130,8 @@ fn transcribe_and_insert(
         let s = store.state();
         (
             s.settings.stt_provider,
-            s.settings.active_stt_key().to_string(),
-            s.settings.active_stt_model().to_string(),
+            s.settings.active_stt().api_key.clone(),
+            s.settings.active_stt().model.clone(),
         )
     };
     if stt_key.is_empty() {

@@ -153,12 +153,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_in(&dir);
 
-        store.update(|s| s.settings.groq_api_key = "key".to_string());
+        store.update(|s| s.settings.groq.api_key = "key".to_string());
         assert!(!path.exists());
         store.flush();
 
         let saved = StateFile::load(path).state;
-        assert_eq!(saved.settings.groq_api_key, "key");
+        assert_eq!(saved.settings.groq.api_key, "key");
     }
 
     #[test]
@@ -193,16 +193,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_in(&dir);
 
-        store.update(|s| s.settings.groq_api_key = "first".to_string());
+        store.update(|s| s.settings.groq.api_key = "first".to_string());
         run_for(SAVE_DELAY / 2);
-        store.update(|s| s.settings.groq_api_key = "second".to_string());
+        store.update(|s| s.settings.groq.api_key = "second".to_string());
         // Past the deadline of the first change: its save was replaced.
         run_for(SAVE_DELAY * 3 / 4);
         assert!(!path.exists());
 
         run_for(SAVE_DELAY);
         let saved = StateFile::load(path).state;
-        assert_eq!(saved.settings.groq_api_key, "second");
+        assert_eq!(saved.settings.groq.api_key, "second");
     }
 
     #[test]
@@ -214,13 +214,13 @@ mod tests {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("blocker"), "").unwrap();
 
-        store.update(|s| s.settings.groq_api_key = "key".to_string());
+        store.update(|s| s.settings.groq.api_key = "key".to_string());
         assert!(store.save_now().is_err());
 
         fs::remove_dir_all(&path).unwrap();
         store.flush();
         let saved = StateFile::load(path).state;
-        assert_eq!(saved.settings.groq_api_key, "key");
+        assert_eq!(saved.settings.groq.api_key, "key");
     }
 
     fn conversation_files(

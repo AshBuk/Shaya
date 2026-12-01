@@ -90,19 +90,10 @@ impl SttProvider {
 #[serde(default)]
 pub struct Settings {
     pub provider: AiProvider,
-    pub groq_api_key: String,
-    pub groq_model: String,
-    pub openai_api_key: String,
-    pub openai_model: String,
-    pub anthropic_api_key: String,
-    pub anthropic_model: String,
-    /// Server of the OpenAI-compatible provider, up to and including `/v1`
-    pub compatible_base_url: String,
-    /// Optional: llama.cpp without `--api-key` and Ollama take none
-    pub compatible_api_key: String,
-    pub compatible_model: String,
-    /// The server has no catalog, so the user tells whether its model reads images.
-    pub compatible_vision: bool,
+    pub groq: ProviderConfig,
+    pub openai: ProviderConfig,
+    pub anthropic: ProviderConfig,
+    pub compatible: CompatibleConfig,
     /// Serves requests with images when the selected model cannot read them
     pub vision_fallback_provider: AiProvider,
     pub vision_fallback_model: String,
@@ -110,10 +101,9 @@ pub struct Settings {
     #[serde(default)]
     pub model_catalog: u32,
     pub stt_provider: SttProvider,
-    pub groq_stt_api_key: String,
-    pub groq_stt_model: String,
-    pub openai_stt_api_key: String,
-    pub openai_stt_model: String,
+    /// Speech-to-text keys stay apart from the chat keys of the same provider.
+    pub groq_stt: ProviderConfig,
+    pub openai_stt: ProviderConfig,
     pub dark_mode: bool,
     pub window_opacity: f64,
     /// Whether to also record microphone during meetings
@@ -125,6 +115,46 @@ pub struct Settings {
     pub window_y: i32,
     pub window_width: i32,
     pub window_height: i32,
+}
+
+/// API key and model of one provider. A missing model takes the provider's default on load.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderConfig {
+    pub api_key: String,
+    pub model: String,
+}
+
+impl ProviderConfig {
+    fn with_model(model: &str) -> Self {
+        Self {
+            model: model.to_string(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A server the user runs. It has no catalog and no default model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompatibleConfig {
+    /// The key is optional: llama.cpp without `--api-key` and Ollama take none.
+    #[serde(flatten)]
+    pub config: ProviderConfig,
+    /// Up to and including `/v1`
+    pub base_url: String,
+    /// The server has no catalog, so the user tells whether its model reads images.
+    pub vision: bool,
+}
+
+impl Default for CompatibleConfig {
+    fn default() -> Self {
+        Self {
+            config: ProviderConfig::default(),
+            base_url: AiProvider::OpenAICompatible.default_base_url().to_string(),
+            vision: true,
+        }
+    }
 }
 
 /// Where a chat request goes
@@ -175,11 +205,11 @@ impl Settings {
             }
         };
 
-        refresh(&mut self.groq_model, DEFAULT_GROQ_MODEL);
-        refresh(&mut self.openai_model, DEFAULT_OPENAI_MODEL);
-        refresh(&mut self.anthropic_model, DEFAULT_ANTHROPIC_MODEL);
-        refresh(&mut self.groq_stt_model, DEFAULT_GROQ_STT_MODEL);
-        refresh(&mut self.openai_stt_model, DEFAULT_OPENAI_STT_MODEL);
+        refresh(&mut self.groq.model, DEFAULT_GROQ_MODEL);
+        refresh(&mut self.openai.model, DEFAULT_OPENAI_MODEL);
+        refresh(&mut self.anthropic.model, DEFAULT_ANTHROPIC_MODEL);
+        refresh(&mut self.groq_stt.model, DEFAULT_GROQ_STT_MODEL);
+        refresh(&mut self.openai_stt.model, DEFAULT_OPENAI_STT_MODEL);
         if self.vision_fallback_model.trim().is_empty() {
             self.vision_fallback_provider = AiProvider::Groq;
             self.vision_fallback_model = DEFAULT_VISION_FALLBACK_MODEL.to_string();
@@ -187,26 +217,67 @@ impl Settings {
         self.model_catalog = MODEL_CATALOG_VERSION;
     }
 
-    fn api_key_for(&self, provider: AiProvider) -> &str {
+    /// Key and model of an LLM provider
+    pub fn llm(&self, provider: AiProvider) -> &ProviderConfig {
         match provider {
-            AiProvider::Groq => &self.groq_api_key,
-            AiProvider::OpenAI => &self.openai_api_key,
-            AiProvider::Anthropic => &self.anthropic_api_key,
-            AiProvider::OpenAICompatible => &self.compatible_api_key,
+            AiProvider::Groq => &self.groq,
+            AiProvider::OpenAI => &self.openai,
+            AiProvider::Anthropic => &self.anthropic,
+            AiProvider::OpenAICompatible => &self.compatible.config,
         }
+    }
+
+    fn llm_mut(&mut self, provider: AiProvider) -> &mut ProviderConfig {
+        match provider {
+            AiProvider::Groq => &mut self.groq,
+            AiProvider::OpenAI => &mut self.openai,
+            AiProvider::Anthropic => &mut self.anthropic,
+            AiProvider::OpenAICompatible => &mut self.compatible.config,
+        }
+    }
+
+    /// Key and model of a speech-to-text provider
+    pub fn stt(&self, provider: SttProvider) -> &ProviderConfig {
+        match provider {
+            SttProvider::Groq => &self.groq_stt,
+            SttProvider::OpenAI => &self.openai_stt,
+        }
+    }
+
+    fn stt_mut(&mut self, provider: SttProvider) -> &mut ProviderConfig {
+        match provider {
+            SttProvider::Groq => &mut self.groq_stt,
+            SttProvider::OpenAI => &mut self.openai_stt,
+        }
+    }
+
+    pub fn active_llm(&self) -> &ProviderConfig {
+        self.llm(self.provider)
+    }
+
+    pub fn active_llm_mut(&mut self) -> &mut ProviderConfig {
+        self.llm_mut(self.provider)
+    }
+
+    pub fn active_stt(&self) -> &ProviderConfig {
+        self.stt(self.stt_provider)
+    }
+
+    pub fn active_stt_mut(&mut self) -> &mut ProviderConfig {
+        self.stt_mut(self.stt_provider)
     }
 
     fn base_url_for(&self, provider: AiProvider) -> &str {
         match provider {
-            AiProvider::OpenAICompatible => &self.compatible_base_url,
+            AiProvider::OpenAICompatible => &self.compatible.base_url,
             cloud => cloud.default_base_url(),
         }
     }
 
     fn active_lacks_vision(&self) -> bool {
         match self.provider {
-            AiProvider::OpenAICompatible => !self.compatible_vision,
-            _ => lacks_vision(self.active_model()),
+            AiProvider::OpenAICompatible => !self.compatible.vision,
+            _ => lacks_vision(&self.active_llm().model),
         }
     }
 
@@ -219,11 +290,11 @@ impl Settings {
                 self.vision_fallback_model.as_str(),
             )
         } else {
-            (self.provider, self.active_model())
+            (self.provider, self.active_llm().model.as_str())
         };
         ChatRoute {
             provider,
-            api_key: self.api_key_for(provider).to_string(),
+            api_key: self.llm(provider).api_key.clone(),
             model: model.to_string(),
             base_url: self.base_url_for(provider).to_string(),
             image_fallback,
@@ -234,97 +305,22 @@ impl Settings {
         self.live_chunk_secs
             .clamp(LIVE_CHUNK_MIN_SECS, LIVE_CHUNK_MAX_SECS)
     }
-
-    /// Get API key for the active provider
-    pub fn active_api_key(&self) -> &str {
-        self.api_key_for(self.provider)
-    }
-
-    /// Get model for the active provider
-    pub fn active_model(&self) -> &str {
-        match self.provider {
-            AiProvider::Groq => &self.groq_model,
-            AiProvider::OpenAI => &self.openai_model,
-            AiProvider::Anthropic => &self.anthropic_model,
-            AiProvider::OpenAICompatible => &self.compatible_model,
-        }
-    }
-
-    /// Set API key for the active provider
-    pub fn set_active_api_key(&mut self, key: String) {
-        match self.provider {
-            AiProvider::Groq => self.groq_api_key = key,
-            AiProvider::OpenAI => self.openai_api_key = key,
-            AiProvider::Anthropic => self.anthropic_api_key = key,
-            AiProvider::OpenAICompatible => self.compatible_api_key = key,
-        }
-    }
-
-    /// Set model for the active provider
-    pub fn set_active_model(&mut self, model: String) {
-        match self.provider {
-            AiProvider::Groq => self.groq_model = model,
-            AiProvider::OpenAI => self.openai_model = model,
-            AiProvider::Anthropic => self.anthropic_model = model,
-            AiProvider::OpenAICompatible => self.compatible_model = model,
-        }
-    }
-
-    /// Get API key for the active STT provider
-    pub fn active_stt_key(&self) -> &str {
-        match self.stt_provider {
-            SttProvider::Groq => &self.groq_stt_api_key,
-            SttProvider::OpenAI => &self.openai_stt_api_key,
-        }
-    }
-
-    /// Get model for the active STT provider
-    pub fn active_stt_model(&self) -> &str {
-        match self.stt_provider {
-            SttProvider::Groq => &self.groq_stt_model,
-            SttProvider::OpenAI => &self.openai_stt_model,
-        }
-    }
-
-    /// Set API key for the active STT provider
-    pub fn set_active_stt_key(&mut self, key: String) {
-        match self.stt_provider {
-            SttProvider::Groq => self.groq_stt_api_key = key,
-            SttProvider::OpenAI => self.openai_stt_api_key = key,
-        }
-    }
-
-    /// Set model for the active STT provider
-    pub fn set_active_stt_model(&mut self, model: String) {
-        match self.stt_provider {
-            SttProvider::Groq => self.groq_stt_model = model,
-            SttProvider::OpenAI => self.openai_stt_model = model,
-        }
-    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             provider: AiProvider::default(),
-            groq_api_key: String::new(),
-            groq_model: DEFAULT_GROQ_MODEL.to_string(),
-            openai_api_key: String::new(),
-            openai_model: DEFAULT_OPENAI_MODEL.to_string(),
-            anthropic_api_key: String::new(),
-            anthropic_model: DEFAULT_ANTHROPIC_MODEL.to_string(),
-            compatible_base_url: AiProvider::OpenAICompatible.default_base_url().to_string(),
-            compatible_api_key: String::new(),
-            compatible_model: String::new(),
-            compatible_vision: true,
+            groq: ProviderConfig::with_model(DEFAULT_GROQ_MODEL),
+            openai: ProviderConfig::with_model(DEFAULT_OPENAI_MODEL),
+            anthropic: ProviderConfig::with_model(DEFAULT_ANTHROPIC_MODEL),
+            compatible: CompatibleConfig::default(),
             vision_fallback_provider: AiProvider::Groq,
             vision_fallback_model: DEFAULT_VISION_FALLBACK_MODEL.to_string(),
             model_catalog: MODEL_CATALOG_VERSION,
             stt_provider: SttProvider::default(),
-            groq_stt_api_key: String::new(),
-            groq_stt_model: DEFAULT_GROQ_STT_MODEL.to_string(),
-            openai_stt_api_key: String::new(),
-            openai_stt_model: DEFAULT_OPENAI_STT_MODEL.to_string(),
+            groq_stt: ProviderConfig::with_model(DEFAULT_GROQ_STT_MODEL),
+            openai_stt: ProviderConfig::with_model(DEFAULT_OPENAI_STT_MODEL),
             dark_mode: true,
             window_opacity: 1.0,
             meeting_record_mic: false,
@@ -610,12 +606,12 @@ mod tests {
         let Loaded {
             file, mut state, ..
         } = StateFile::load(path.clone());
-        state.settings.groq_api_key = "secret".to_string();
+        state.settings.groq.api_key = "secret".to_string();
 
         file.save(&state).unwrap();
 
         assert_eq!(
-            StateFile::load(path.clone()).state.settings.groq_api_key,
+            StateFile::load(path.clone()).state.settings.groq.api_key,
             "secret"
         );
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -626,7 +622,7 @@ mod tests {
     fn corrupt_file_is_kept_and_reported() {
         let dir = tempfile::tempdir().unwrap();
         let path = config_in(&dir);
-        fs::write(&path, r#"{"settings": {"groq_api_key": "sec"#).unwrap();
+        fs::write(&path, r#"{"settings": {"groq": {"api_key": "sec"#).unwrap();
 
         let loaded = StateFile::load(path.clone());
 
@@ -635,7 +631,7 @@ mod tests {
         let kept: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(kept.len(), 1);
         let content = fs::read_to_string(kept[0].as_ref().unwrap().path()).unwrap();
-        assert!(content.contains("groq_api_key"));
+        assert!(content.contains("api_key"));
 
         // Saving defaults afterwards leaves the kept copy alone.
         loaded.file.save(&loaded.state).unwrap();
@@ -660,14 +656,84 @@ mod tests {
     fn missing_fields_take_defaults_instead_of_resetting_everything() {
         let dir = tempfile::tempdir().unwrap();
         let path = config_in(&dir);
-        fs::write(&path, r#"{"settings": {"groq_api_key": "kept"}}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"settings": {
+                "groq": {"api_key": "kept"},
+                "openai_stt": {"api_key": "stt"},
+                "compatible": {"model": "local"}
+            }}"#,
+        )
+        .unwrap();
 
         let Loaded { state, error, .. } = StateFile::load(path);
 
         assert!(error.is_none());
-        assert_eq!(state.settings.groq_api_key, "kept");
-        assert_eq!(state.settings.window_width, 400);
+        let settings = &state.settings;
+        assert_eq!(settings.groq.api_key, "kept");
+        assert_eq!(settings.groq.model, DEFAULT_GROQ_MODEL);
+        assert_eq!(settings.openai_stt.model, DEFAULT_OPENAI_STT_MODEL);
+        assert_eq!(settings.anthropic, Settings::default().anthropic);
+        assert_eq!(settings.compatible.config.model, "local");
+        assert_eq!(settings.compatible.base_url, "http://127.0.0.1:8080/v1");
+        assert!(settings.compatible.vision);
+        assert_eq!(settings.window_width, 400);
         assert_eq!(state.prompts.len(), 1);
+    }
+
+    #[test]
+    fn every_provider_keeps_its_own_key_and_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_in(&dir);
+        let Loaded {
+            file, mut state, ..
+        } = StateFile::load(path.clone());
+        let config = |name: String| ProviderConfig {
+            api_key: format!("{name} key"),
+            model: format!("{name} model"),
+        };
+        // Through the active provider, as the settings view does
+        let settings = &mut state.settings;
+        for provider in AiProvider::ALL {
+            settings.provider = provider;
+            *settings.active_llm_mut() = config(format!("{provider:?}"));
+        }
+        for provider in SttProvider::ALL {
+            settings.stt_provider = provider;
+            *settings.active_stt_mut() = config(format!("{provider:?} stt"));
+        }
+        settings.compatible.base_url = "http://box:1234/v1".to_string();
+        settings.compatible.vision = false;
+        file.save(&state).unwrap();
+
+        let settings = StateFile::load(path).state.settings;
+
+        for provider in AiProvider::ALL {
+            assert_eq!(settings.llm(provider), &config(format!("{provider:?}")));
+        }
+        for provider in SttProvider::ALL {
+            assert_eq!(settings.stt(provider), &config(format!("{provider:?} stt")));
+        }
+        assert_eq!(settings.compatible.base_url, "http://box:1234/v1");
+        assert!(!settings.compatible.vision);
+    }
+
+    #[test]
+    fn settings_in_the_flat_format_reset_and_keep_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_in(&dir);
+        fs::write(
+            &path,
+            r#"{"settings": {"groq_api_key": "old", "groq_model": "old"},
+                "prompts": [{"id": "p", "name": "Kept", "content": ""}]}"#,
+        )
+        .unwrap();
+
+        let Loaded { state, error, .. } = StateFile::load(path);
+
+        assert!(error.is_none());
+        assert_eq!(state.settings.groq, Settings::default().groq);
+        assert_eq!(state.prompts[0].name, "Kept");
     }
 
     #[test]
@@ -677,16 +743,16 @@ mod tests {
         fs::write(
             &path,
             r#"{"settings": {
-                "groq_model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                "anthropic_model": "claude-haiku-5-5"
+                "groq": {"model": "meta-llama/llama-4-scout-17b-16e-instruct"},
+                "anthropic": {"model": "claude-haiku-5-5"}
             }}"#,
         )
         .unwrap();
 
         let settings = StateFile::load(path).state.settings;
 
-        assert_eq!(settings.groq_model, DEFAULT_GROQ_MODEL);
-        assert_eq!(settings.anthropic_model, "claude-haiku-5-5");
+        assert_eq!(settings.groq.model, DEFAULT_GROQ_MODEL);
+        assert_eq!(settings.anthropic.model, "claude-haiku-5-5");
     }
 
     #[test]
@@ -696,25 +762,27 @@ mod tests {
         let Loaded {
             file, mut state, ..
         } = StateFile::load(path.clone());
-        state.settings.openai_model = "my-custom-model".to_string();
-        state.settings.anthropic_model = "claude-opus-4-6".to_string();
+        state.settings.openai.model = "my-custom-model".to_string();
+        state.settings.anthropic.model = "claude-opus-4-6".to_string();
+        state.settings.groq_stt.model = "my-whisper".to_string();
         file.save(&state).unwrap();
 
         let settings = StateFile::load(path).state.settings;
 
-        assert_eq!(settings.openai_model, "my-custom-model");
-        assert_eq!(settings.anthropic_model, "claude-opus-4-6");
+        assert_eq!(settings.openai.model, "my-custom-model");
+        assert_eq!(settings.anthropic.model, "claude-opus-4-6");
+        assert_eq!(settings.groq_stt.model, "my-whisper");
     }
 
     #[test]
     fn text_model_sends_images_to_the_configured_provider() {
-        let settings = Settings {
-            groq_api_key: "groq".to_string(),
-            anthropic_api_key: "anthropic".to_string(),
+        let mut settings = Settings {
             vision_fallback_provider: AiProvider::Anthropic,
             vision_fallback_model: "claude-haiku-5-5".to_string(),
             ..Settings::default()
         };
+        settings.groq.api_key = "groq".to_string();
+        settings.anthropic.api_key = "anthropic".to_string();
 
         let text = settings.chat_route(false);
         assert_eq!(text.provider, AiProvider::Groq);
@@ -734,10 +802,8 @@ mod tests {
             provider: AiProvider::Anthropic,
             ..Settings::default()
         };
-        let custom = Settings {
-            groq_model: "my-vision-model".to_string(),
-            ..Settings::default()
-        };
+        let mut custom = Settings::default();
+        custom.groq.model = "my-vision-model".to_string();
 
         assert!(!vision.chat_route(true).image_fallback);
         assert_eq!(custom.chat_route(true).model, "my-vision-model");
@@ -754,7 +820,7 @@ mod tests {
         assert_eq!(route.missing(), None);
         assert_eq!(route.base_url, "http://127.0.0.1:8080/v1");
 
-        settings.compatible_base_url = " ".to_string();
+        settings.compatible.base_url = " ".to_string();
         assert!(settings.chat_route(false).missing().is_some());
         assert!(Settings::default().chat_route(false).missing().is_some());
     }
@@ -763,12 +829,12 @@ mod tests {
     fn compatible_text_model_sends_images_to_the_image_model() {
         let mut settings = Settings {
             provider: AiProvider::OpenAICompatible,
-            compatible_model: "qwen3.5-4b".to_string(),
             ..Settings::default()
         };
+        settings.compatible.config.model = "qwen3.5-4b".to_string();
         assert_eq!(settings.chat_route(true).model, "qwen3.5-4b");
 
-        settings.compatible_vision = false;
+        settings.compatible.vision = false;
         let route = settings.chat_route(true);
         assert_eq!(route.provider, AiProvider::Groq);
         assert_eq!(route.base_url, AiProvider::Groq.default_base_url());
