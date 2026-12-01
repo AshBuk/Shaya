@@ -13,19 +13,20 @@ use super::transcript::Transcript;
 use crate::core::api::{ChatOptions, LlmClient, WhisperClient};
 use crate::core::audio::{analyze_audio_file, AudioRecorder, ListenRecorder, VadConfig};
 use crate::core::live::{
-    is_no_suggestion, live_transcript_message, ChunkQueue, LiveRequestRange, LiveSession,
-    LIVE_SYSTEM_PROMPT, MAX_PENDING_CHUNKS,
+    live_transcript_message, Action, Chunk, Event, Heard, LiveRequestRange, LiveScheduler,
+    LIVE_SYSTEM_PROMPT,
 };
 use crate::core::state::{AiProvider, AppState, ImageData, Message, Role};
 use crate::core::utils;
 use crate::ui::store::Store;
 use anyhow::Context;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Button, Label};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 const LIVE_CONTEXT_MESSAGES: usize = 8;
 
+/// The widgets and shared state Live works with
 #[derive(Clone)]
 pub(super) struct LiveContext {
     pub store: Store,
@@ -47,194 +49,298 @@ pub(super) struct LiveContext {
     pub listener: Rc<RefCell<ListenRecorder>>,
 }
 
-#[derive(Default)]
-pub(super) struct LiveRuntime {
-    session: Option<LiveSession>,
-    recorder: Option<ListenRecorder>,
-    active_chunk: Option<ActiveChunk>,
-    results: ChunkQueue<ProcessedChunk>,
-    /// Answer now waits for its chunk; a second press must not start another.
-    force_pending: bool,
-    next_seq: u64,
-    /// Grows with every start, so callbacks left from an earlier run do nothing.
-    run_id: u64,
+/// Executes what [`LiveScheduler`] decides: owns the recorder, the chunk timers and
+/// the STT and LLM requests, and reports their results back as events.
+#[derive(Clone)]
+pub(super) struct LiveController {
+    ui: LiveContext,
+    scheduler: Rc<RefCell<LiveScheduler>>,
+    recorder: Rc<RefCell<Option<ListenRecorder>>>,
 }
 
-#[derive(Clone, Copy)]
-struct ActiveChunk {
-    seq: u64,
-    started_at: DateTime<Utc>,
-    run_id: u64,
-}
-
-enum ChunkResult {
-    Silent,
-    Speech(String),
-    /// Capture or STT failed; the error is already shown.
-    Skipped,
-}
-
-struct ProcessedChunk {
-    chunk: ActiveChunk,
-    result: ChunkResult,
-    force_reply: bool,
-}
-
-impl LiveRuntime {
-    fn is_active(&self) -> bool {
-        self.session.is_some()
-    }
-}
-
-pub(super) fn toggle(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
-    if runtime.borrow().is_active() {
-        stop(ctx, runtime);
-    } else {
-        start(ctx, runtime);
-    }
-}
-
-pub(super) fn request_manual_answer(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
-    force_flush_and_answer(ctx, runtime);
-}
-
-fn start(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
-    if ctx.recorder.borrow().is_recording() || ctx.listener.borrow().is_listening() {
-        ctx.status.error("Stop current audio capture before Live");
-        return;
+impl LiveController {
+    pub fn new(ui: LiveContext) -> Self {
+        Self {
+            ui,
+            scheduler: Rc::default(),
+            recorder: Rc::default(),
+        }
     }
 
-    let chunk_secs = {
-        let state = ctx.store.state();
-        if state.settings.active_stt().api_key.is_empty() {
-            ctx.status.error("Set STT API key in Settings");
+    pub fn toggle(&self) {
+        if self.scheduler.borrow().is_active() {
+            self.dispatch(Event::Stop);
+        } else {
+            self.start();
+        }
+    }
+
+    pub fn answer_now(&self) {
+        self.dispatch(Event::AnswerNow);
+    }
+
+    fn start(&self) {
+        let ui = &self.ui;
+        if ui.recorder.borrow().is_recording() || ui.listener.borrow().is_listening() {
+            ui.status.error("Stop current audio capture before Live");
             return;
         }
-        if let Some(missing) = state.settings.chat_route(false).missing() {
-            ctx.status.error(missing);
-            return;
-        }
-        state.settings.effective_live_chunk_secs()
-    };
-
-    let session = LiveSession::new(chunk_secs);
-
-    {
-        let mut live = runtime.borrow_mut();
-        live.session = Some(session);
-        live.results = ChunkQueue::new(1);
-        live.force_pending = false;
-        live.next_seq = 1;
-        live.run_id += 1;
+        let chunk_secs = {
+            let state = ui.store.state();
+            if state.settings.active_stt().api_key.is_empty() {
+                ui.status.error("Set STT API key in Settings");
+                return;
+            }
+            if let Some(missing) = state.settings.chat_route(false).missing() {
+                ui.status.error(missing);
+                return;
+            }
+            state.settings.effective_live_chunk_secs()
+        };
+        self.set_buttons(true);
+        self.dispatch(Event::Start { chunk_secs });
     }
 
-    set_live_buttons(&ctx, true);
-    start_next_chunk(ctx, runtime);
-}
-
-fn stop(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
-    {
-        let mut live = runtime.borrow_mut();
-        if let Some(mut recorder) = live.recorder.take() {
-            if let Ok(path) = recorder.stop() {
-                let _ = fs::remove_file(path);
+    /// Run `event` and every event its actions report at once, each to completion.
+    /// The scheduler borrow ends before any action runs.
+    fn dispatch(&self, event: Event) {
+        let mut events = VecDeque::from([event]);
+        while let Some(event) = events.pop_front() {
+            let auto_answer = self.ui.store.state().settings.live_auto_suggest;
+            let actions = self
+                .scheduler
+                .borrow_mut()
+                .handle(event, Utc::now(), auto_answer);
+            for action in actions {
+                events.extend(self.execute(action));
             }
         }
-        live.active_chunk = None;
-        let fallback_seq = live.next_seq.saturating_sub(1);
-        if let Some(mut session) = live.session.take() {
-            let closing_seq = session
-                .pending_to_seq
-                .or_else(|| (fallback_seq > 0).then_some(fallback_seq));
-            close_pending_session(&ctx, &mut session, closing_seq);
+    }
+
+    fn execute(&self, action: Action) -> Option<Event> {
+        match action {
+            Action::Record {
+                finished,
+                next,
+                secs,
+            } => return self.record(finished, next, secs),
+            Action::Ask {
+                run,
+                range,
+                transcript,
+            } => return self.ask(run, range, transcript),
+            Action::Show { request, reply } => self.show(request, reply),
+            Action::Preview(text) => self.preview(&text),
+            Action::Status(text) => self.ui.status.activity(text),
+            Action::Error(error) => self.ui.status.error(&error),
+            Action::Stopped => self.stopped(),
+        }
+        None
+    }
+
+    fn record(&self, finished: Option<Chunk>, next: Chunk, secs: u64) -> Option<Event> {
+        let audio = finished.map(|chunk| (chunk, stop_recorder(self.recorder.take())));
+        if let Err(e) = self.start_recorder(next, secs) {
+            self.ui.status.error(&format!("{e:#}"));
+            if let Some((_, Ok(path))) = audio {
+                let _ = fs::remove_file(path);
+            }
+            return Some(Event::Stop);
+        }
+        let (chunk, audio) = audio?;
+        match audio {
+            Ok(path) => {
+                self.transcribe(chunk, path);
+                None
+            }
+            Err(e) => {
+                let what = if chunk.answer_now {
+                    "Live flush skipped"
+                } else {
+                    "Live chunk skipped"
+                };
+                let heard = Heard::Failed(format!("{what}: {e:#}"));
+                Some(Event::Transcribed { chunk, heard })
+            }
         }
     }
 
-    set_live_buttons(&ctx, false);
-    ctx.transcript_label.set_visible(false);
-}
+    fn start_recorder(&self, chunk: Chunk, secs: u64) -> anyhow::Result<()> {
+        let path = utils::temp_path("live_chunk", "wav").context("Live setup failed")?;
+        let mut recorder = ListenRecorder::new();
+        recorder.start(path).context("Live capture failed")?;
+        *self.recorder.borrow_mut() = Some(recorder);
 
-fn start_next_chunk(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
-    let (seq, run_id, chunk_secs) = {
-        let mut live = runtime.borrow_mut();
-        let Some(session) = live.session.as_ref() else {
-            return;
+        let this = self.clone();
+        glib::timeout_add_local_once(Duration::from_secs(secs), move || {
+            this.dispatch(Event::ChunkEnded {
+                run: chunk.run,
+                seq: chunk.seq,
+            });
+        });
+        Ok(())
+    }
+
+    fn transcribe(&self, chunk: Chunk, audio: PathBuf) {
+        let (provider, key, model) = {
+            let state = self.ui.store.state();
+            let stt = state.settings.active_stt();
+            (
+                state.settings.stt_provider,
+                stt.api_key.clone(),
+                stt.model.clone(),
+            )
         };
-        let run_id = live.run_id;
-        let chunk_secs = session.chunk_secs;
-        let seq = live.next_seq;
-        live.next_seq += 1;
-        (seq, run_id, chunk_secs)
-    };
+        self.ui.status.activity("Live · transcribing");
 
-    let path = match utils::temp_path("live_chunk", "wav") {
-        Ok(path) => path,
-        Err(e) => {
-            ctx.status.error(&format!("Live setup failed: {e:#}"));
-            stop(ctx, runtime);
-            return;
-        }
-    };
-    let mut recorder = ListenRecorder::new();
-    if let Err(e) = recorder.start(path) {
-        ctx.status.error(&format!("Live capture failed: {e:#}"));
-        stop(ctx, runtime);
-        return;
-    }
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let result = if analyze_audio_file(&audio, &VadConfig::default())
+                    .is_some_and(|vad| !vad.has_speech)
+                {
+                    Ok(String::new())
+                } else {
+                    WhisperClient::new(provider, &key, &model).transcribe(&audio)
+                };
+                let _ = fs::remove_file(&audio);
+                result
+            })
+            .await;
 
-    let started_at = Utc::now();
-    {
-        let mut live = runtime.borrow_mut();
-        live.recorder = Some(recorder);
-        live.active_chunk = Some(ActiveChunk {
-            seq,
-            started_at,
-            run_id,
+            let heard = match result {
+                Ok(Ok(text)) if text.trim().is_empty() => Heard::Silence,
+                Ok(Ok(text)) => Heard::Speech(text),
+                Ok(Err(e)) => Heard::Failed(format!("Live STT failed: {e:#}")),
+                Err(e) => Heard::Failed(format!("Live STT task failed: {e:?}")),
+            };
+            this.dispatch(Event::Transcribed { chunk, heard });
         });
     }
-    glib::timeout_add_local_once(Duration::from_secs(chunk_secs), move || {
-        finish_chunk(ctx, runtime, seq, started_at, run_id);
-    });
-}
 
-fn finish_chunk(
-    ctx: LiveContext,
-    runtime: Rc<RefCell<LiveRuntime>>,
-    seq: u64,
-    started_at: DateTime<Utc>,
-    run_id: u64,
-) {
-    let audio_path = {
-        let mut live = runtime.borrow_mut();
-        if live
-            .active_chunk
-            .as_ref()
-            .is_none_or(|chunk| chunk.seq != seq || chunk.run_id != run_id)
-        {
+    fn ask(&self, run: u64, range: LiveRequestRange, transcript: String) -> Option<Event> {
+        let ui = &self.ui;
+        let (route, system_prompt, mut messages, cache_up_to_message, scope) = {
+            let (state, chat) = (ui.store.state(), ui.store.session());
+            // Only images that reach the request choose the model. The image model applies
+            // to a text-only main model, so the main provider's context decides.
+            let has_images = ui.attachment.image.borrow().is_some()
+                || live_context(&chat.current_messages, state.settings.provider)
+                    .iter()
+                    .any(|m| m.image.is_some());
+            let route = state.settings.chat_route(has_images);
+            let messages = live_context(&chat.current_messages, route.provider).to_vec();
+            let cache_up_to_message = (route.provider == AiProvider::Anthropic)
+                .then(|| last_anthropic_message_index(&messages))
+                .flatten();
+            (
+                route,
+                live_system_prompt(&state),
+                messages,
+                cache_up_to_message,
+                ChatScope::current(&chat),
+            )
+        };
+
+        let image_notice = route.image_notice();
+        if let Some(missing) = route.missing() {
+            let hint = image_notice.map_or(String::new(), |notice| format!(", {notice}"));
+            let error = format!("{missing}{hint}");
+            return Some(Event::AnswerFailed { run, range, error });
+        }
+
+        let request = live_transcript_message(transcript, ui.attachment.image.borrow().clone());
+        messages.push(request.clone());
+        let options = ChatOptions {
+            anthropic_cache: route.provider == AiProvider::Anthropic,
+            cache_up_to_message,
+            anthropic_low_effort: true,
+            ..ChatOptions::default()
+        };
+
+        ui.status.activity(&match image_notice {
+            Some(notice) => format!("Live · thinking, {notice}"),
+            None => "Live · thinking".to_string(),
+        });
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                LlmClient::for_route(&route).chat_with_options(&messages, &system_prompt, options)
+            })
+            .await;
+
+            let event = match result {
+                Ok(Ok(reply)) => Event::Answered {
+                    run,
+                    range,
+                    request,
+                    reply,
+                    chat_open: scope.is_open(&this.ui.store.session()),
+                },
+                Ok(Err(e)) => Event::AnswerFailed {
+                    run,
+                    range,
+                    error: format!("Live LLM failed: {e:#}"),
+                },
+                Err(e) => Event::AnswerFailed {
+                    run,
+                    range,
+                    error: format!("Live LLM task failed: {e:?}"),
+                },
+            };
+            this.dispatch(event);
+        });
+        None
+    }
+
+    fn show(&self, request: Message, reply: String) {
+        let ui = &self.ui;
+        if clear_answered_image(
+            &mut ui.attachment.image.borrow_mut(),
+            request.image.as_ref(),
+        ) {
+            ui.attachment.sync();
+        }
+        ui.store.session_mut().current_messages.extend([
+            request,
+            Message {
+                role: Role::Assistant,
+                content: reply,
+                image: None,
+            },
+        ]);
+        ui.transcript.update(&ui.store.session());
+    }
+
+    fn preview(&self, text: &str) {
+        if !self.ui.store.state().settings.live_debug_transcript {
             return;
         }
-        live.active_chunk = None;
-        stop_recorder(live.recorder.take())
-    };
-    let chunk = ActiveChunk {
-        seq,
-        started_at,
-        run_id,
-    };
+        let label = &self.ui.transcript_label;
+        label.set_text(&format!("Live transcript:\n{text}"));
+        label.set_visible(!text.is_empty());
+    }
 
-    if !is_active_run(&runtime, run_id) {
-        if let Ok(path) = audio_path {
+    fn stopped(&self) {
+        if let Ok(path) = stop_recorder(self.recorder.take()) {
             let _ = fs::remove_file(path);
         }
-        return;
+        self.set_buttons(false);
+        self.ui.transcript_label.set_visible(false);
     }
-    start_next_chunk(ctx.clone(), runtime.clone());
-    match audio_path {
-        Ok(path) => process_chunk(ctx, runtime, chunk, path, false),
-        Err(e) => {
-            ctx.status.error(&format!("Live chunk skipped: {e:#}"));
-            complete_chunk(ctx, runtime, chunk, ChunkResult::Skipped, false);
+
+    fn set_buttons(&self, active: bool) {
+        let ui = &self.ui;
+        if active {
+            ui.live_btn.add_css_class("recording");
+            ui.status
+                .start_activity("Live · listening", &ui.live_btn, true);
+        } else {
+            ui.live_btn.remove_css_class("recording");
+            ui.status.stop_activity(&ui.live_btn);
         }
+        ui.audio_btn.set_sensitive(!active);
+        ui.listen_btn.set_sensitive(!active);
     }
 }
 
@@ -242,392 +348,6 @@ fn stop_recorder(recorder: Option<ListenRecorder>) -> anyhow::Result<PathBuf> {
     recorder
         .context("no recorder")
         .and_then(|mut recorder| recorder.stop())
-}
-
-fn force_flush_and_answer(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>) {
-    let (recorder, chunk) = {
-        let mut live = runtime.borrow_mut();
-        if live.session.is_none() {
-            ctx.status.error("Live is not active");
-            return;
-        }
-        if live.force_pending {
-            ctx.status.activity("Live · transcribing");
-            return;
-        }
-        if live
-            .session
-            .as_ref()
-            .is_some_and(|session| session.in_flight.is_some())
-        {
-            ctx.status.activity("Live · thinking");
-            return;
-        }
-        live.force_pending = true;
-        (live.recorder.take(), live.active_chunk.take())
-    };
-    let Some(chunk) = chunk else {
-        finish_force_reply(ctx.clone(), runtime.clone(), None);
-        start_next_chunk(ctx, runtime);
-        return;
-    };
-
-    // Keep listening while the flushed chunk is transcribed.
-    let stopped = stop_recorder(recorder);
-    start_next_chunk(ctx.clone(), runtime.clone());
-    match stopped {
-        Ok(audio_path) => process_chunk(ctx, runtime, chunk, audio_path, true),
-        Err(e) => {
-            ctx.status.error(&format!("Live flush skipped: {e:#}"));
-            complete_chunk(ctx, runtime, chunk, ChunkResult::Skipped, true);
-        }
-    }
-}
-
-fn process_chunk(
-    ctx: LiveContext,
-    runtime: Rc<RefCell<LiveRuntime>>,
-    chunk: ActiveChunk,
-    audio_path: PathBuf,
-    force_reply_after: bool,
-) {
-    let run_id = chunk.run_id;
-
-    let (stt_provider, stt_key, stt_model) = {
-        let state = ctx.store.state();
-        (
-            state.settings.stt_provider,
-            state.settings.active_stt().api_key.clone(),
-            state.settings.active_stt().model.clone(),
-        )
-    };
-
-    ctx.status.activity("Live · transcribing");
-
-    glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || {
-            let vad_config = VadConfig::default();
-            if analyze_audio_file(&audio_path, &vad_config).is_some_and(|vad| !vad.has_speech) {
-                let _ = fs::remove_file(&audio_path);
-                return anyhow::Ok(ChunkResult::Silent);
-            }
-
-            let client = WhisperClient::new(stt_provider, &stt_key, &stt_model);
-            let result = client.transcribe(&audio_path);
-            let _ = fs::remove_file(&audio_path);
-            let text = result?;
-            if text.trim().is_empty() {
-                Ok(ChunkResult::Silent)
-            } else {
-                Ok(ChunkResult::Speech(text))
-            }
-        })
-        .await;
-
-        if !is_active_run(&runtime, run_id) {
-            return;
-        }
-
-        let result = match result {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => {
-                ctx.status.error(&format!("Live STT failed: {e:#}"));
-                ChunkResult::Skipped
-            }
-            Err(e) => {
-                ctx.status.error(&format!("Live STT task failed: {:?}", e));
-                ChunkResult::Skipped
-            }
-        };
-        complete_chunk(ctx, runtime, chunk, result, force_reply_after);
-    });
-}
-
-/// Queue a finished chunk and apply every chunk that is now in recording order.
-fn complete_chunk(
-    ctx: LiveContext,
-    runtime: Rc<RefCell<LiveRuntime>>,
-    chunk: ActiveChunk,
-    result: ChunkResult,
-    force_reply: bool,
-) {
-    let ready = runtime.borrow_mut().results.push(
-        chunk.seq,
-        ProcessedChunk {
-            chunk,
-            result,
-            force_reply,
-        },
-    );
-    for done in ready {
-        if !is_active_run(&runtime, chunk.run_id) {
-            return;
-        }
-        let seq = done.chunk.seq;
-        match done.result {
-            ChunkResult::Speech(text) => handle_speech_chunk(
-                ctx.clone(),
-                runtime.clone(),
-                seq,
-                done.chunk.started_at,
-                text,
-            ),
-            // Answer now closes the utterance itself.
-            ChunkResult::Silent if !done.force_reply => {
-                handle_silent_chunk(ctx.clone(), runtime.clone(), seq)
-            }
-            ChunkResult::Silent | ChunkResult::Skipped => {}
-        }
-        if done.force_reply {
-            finish_force_reply(ctx.clone(), runtime.clone(), Some(seq));
-        }
-    }
-}
-
-fn handle_speech_chunk(
-    ctx: LiveContext,
-    runtime: Rc<RefCell<LiveRuntime>>,
-    seq: u64,
-    started_at: DateTime<Utc>,
-    text: String,
-) {
-    let should_close = {
-        let mut live = runtime.borrow_mut();
-        let Some(session) = live.session.as_mut() else {
-            return;
-        };
-        session.last_speech_seq = Some(seq);
-        session.append_to_pending(seq, started_at, Utc::now(), &text);
-        update_transcript_preview(&ctx, session);
-        session
-            .pending_span()
-            .is_some_and(|span| span >= MAX_PENDING_CHUNKS)
-    };
-
-    // A long utterance closes here, and the silence after it finds nothing left to close.
-    if should_close
-        && close_pending_utterance(&ctx, &runtime, Some(seq))
-        && ctx.store.state().settings.live_auto_suggest
-    {
-        request_answer(ctx, runtime, false);
-        return;
-    }
-
-    ctx.status.activity("Live · listening");
-}
-
-fn handle_silent_chunk(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>, seq: u64) {
-    let closed = close_pending_utterance(&ctx, &runtime, Some(seq));
-    let should_trigger = closed && ctx.store.state().settings.live_auto_suggest;
-
-    if should_trigger {
-        request_answer(ctx, runtime, false);
-    } else if runtime.borrow().is_active() {
-        ctx.status.activity("Live · listening");
-    }
-}
-
-fn finish_force_reply(
-    ctx: LiveContext,
-    runtime: Rc<RefCell<LiveRuntime>>,
-    closing_seq: Option<u64>,
-) {
-    runtime.borrow_mut().force_pending = false;
-    if !runtime.borrow().is_active() {
-        return;
-    }
-    let closed = close_pending_utterance(&ctx, &runtime, closing_seq);
-    let has_closed_transcript = runtime
-        .borrow()
-        .session
-        .as_ref()
-        .is_some_and(|session| session.pending_range().is_some());
-    if closed || has_closed_transcript {
-        request_answer(ctx.clone(), runtime.clone(), true);
-    } else {
-        ctx.status.activity("Live · no new transcript");
-    }
-}
-
-fn close_pending_utterance(
-    ctx: &LiveContext,
-    runtime: &Rc<RefCell<LiveRuntime>>,
-    closing_seq: Option<u64>,
-) -> bool {
-    let mut live = runtime.borrow_mut();
-    let Some(session) = live.session.as_mut() else {
-        return false;
-    };
-    close_pending_session(ctx, session, closing_seq)
-}
-
-fn close_pending_session(
-    ctx: &LiveContext,
-    session: &mut LiveSession,
-    closing_seq: Option<u64>,
-) -> bool {
-    let from_seq = session.pending_from_seq;
-    let to_seq = session.pending_to_seq;
-    let Some(closing_seq) = closing_seq.or(session.pending_to_seq) else {
-        return false;
-    };
-    let Some(segment) = session.take_pending_segment(closing_seq) else {
-        return false;
-    };
-
-    session.transcript.append(segment.clone());
-    tracing::info!(
-        "closed utterance seq={} chunks={}-{} len={}",
-        segment.seq,
-        from_seq.unwrap_or(segment.seq),
-        to_seq.unwrap_or(segment.seq),
-        segment.text.len()
-    );
-    update_transcript_preview(ctx, session);
-    true
-}
-
-fn request_answer(ctx: LiveContext, runtime: Rc<RefCell<LiveRuntime>>, manual: bool) {
-    let (run_id, range, transcript_text) = {
-        let mut live = runtime.borrow_mut();
-        let Some(session) = live.session.as_mut() else {
-            ctx.status.error("Live is not active");
-            return;
-        };
-        if session.in_flight.is_some() {
-            ctx.status.activity("Live · thinking");
-            return;
-        }
-        let Some(range) = session.pending_range() else {
-            if manual {
-                ctx.status.activity("Live · no new transcript");
-            }
-            return;
-        };
-        let transcript_text = session.transcript.compact_text(range);
-        session.in_flight = Some(range);
-        (live.run_id, range, transcript_text)
-    };
-
-    let (route, system_prompt, mut messages, cache_up_to_message, scope) = {
-        let (state, chat) = (ctx.store.state(), ctx.store.session());
-        // Only images that reach the request choose the model. The image model applies
-        // to a text-only main model, so the main provider's context decides.
-        let has_images = ctx.attachment.image.borrow().is_some()
-            || live_context(&chat.current_messages, state.settings.provider)
-                .iter()
-                .any(|m| m.image.is_some());
-        let route = state.settings.chat_route(has_images);
-        let messages = live_context(&chat.current_messages, route.provider).to_vec();
-        let cache_up_to_message = (route.provider == AiProvider::Anthropic)
-            .then(|| last_anthropic_message_index(&messages))
-            .flatten();
-        (
-            route,
-            live_system_prompt(&state),
-            messages,
-            cache_up_to_message,
-            ChatScope::current(&chat),
-        )
-    };
-
-    let image_notice = route.image_notice();
-    if let Some(missing) = route.missing() {
-        clear_in_flight(&runtime, range);
-        let hint = image_notice.map_or(String::new(), |notice| format!(", {notice}"));
-        ctx.status.error(&format!("{missing}{hint}"));
-        return;
-    }
-
-    let pending_message =
-        live_transcript_message(transcript_text, ctx.attachment.image.borrow().clone());
-    messages.push(pending_message.clone());
-    let options = ChatOptions {
-        anthropic_cache: route.provider == AiProvider::Anthropic,
-        cache_up_to_message,
-        anthropic_low_effort: true,
-        ..ChatOptions::default()
-    };
-
-    ctx.status.activity(&match image_notice {
-        Some(notice) => format!("Live · thinking, {notice}"),
-        None => "Live · thinking".to_string(),
-    });
-    glib::spawn_future_local(async move {
-        let result = gio::spawn_blocking(move || {
-            let client = LlmClient::for_route(&route);
-            client.chat_with_options(&messages, &system_prompt, options)
-        })
-        .await;
-
-        if !is_active_run(&runtime, run_id) {
-            return;
-        }
-
-        match result {
-            Ok(Ok(response)) => {
-                apply_live_response(ctx, runtime, range, pending_message, response, scope)
-            }
-            Ok(Err(e)) => {
-                clear_in_flight(&runtime, range);
-                ctx.status.error(&format!("Live LLM failed: {e:#}"));
-            }
-            Err(e) => {
-                clear_in_flight(&runtime, range);
-                ctx.status.error(&format!("Live LLM task failed: {:?}", e));
-            }
-        }
-    });
-}
-
-fn apply_live_response(
-    ctx: LiveContext,
-    runtime: Rc<RefCell<LiveRuntime>>,
-    range: LiveRequestRange,
-    pending_message: Message,
-    response: String,
-    scope: ChatScope,
-) {
-    let mut reschedule = false;
-    {
-        let mut live = runtime.borrow_mut();
-        let Some(session) = live.session.as_mut() else {
-            return;
-        };
-        if session.transcript.max_seq() > range.to_seq {
-            session.in_flight = None;
-            reschedule = session.pending_range().is_some();
-        } else if is_no_suggestion(&response) {
-            session.mark_evaluated(range);
-            ctx.status.activity("Live · no suggestion");
-        } else if !scope.is_open(&ctx.store.session()) {
-            // The chat this answer belongs to was cleared or replaced.
-            session.mark_evaluated(range);
-            ctx.status.activity("Live · listening");
-        } else {
-            if clear_answered_image(
-                &mut ctx.attachment.image.borrow_mut(),
-                pending_message.image.as_ref(),
-            ) {
-                ctx.attachment.sync();
-            }
-            ctx.store.session_mut().current_messages.extend([
-                pending_message,
-                Message {
-                    role: Role::Assistant,
-                    content: response,
-                    image: None,
-                },
-            ]);
-            session.mark_evaluated(range);
-            ctx.transcript.update(&ctx.store.session());
-            ctx.status.activity("Live · answered");
-        }
-    }
-
-    if reschedule && runtime.borrow().is_active() {
-        request_answer(ctx, runtime, false);
-    }
 }
 
 /// Later requests must not resend an answered screenshot. One attached while the
@@ -638,19 +358,6 @@ fn clear_answered_image(attached: &mut Option<ImageData>, sent: Option<&ImageDat
         *attached = None;
     }
     answered
-}
-
-fn clear_in_flight(runtime: &Rc<RefCell<LiveRuntime>>, range: LiveRequestRange) {
-    if let Some(session) = runtime.borrow_mut().session.as_mut() {
-        if session.in_flight == Some(range) {
-            session.in_flight = None;
-        }
-    }
-}
-
-fn is_active_run(runtime: &Rc<RefCell<LiveRuntime>>, run_id: u64) -> bool {
-    let live = runtime.borrow();
-    live.session.is_some() && live.run_id == run_id
 }
 
 fn live_system_prompt(state: &AppState) -> String {
@@ -677,49 +384,6 @@ fn last_anthropic_message_index(messages: &[Message]) -> Option<usize> {
         .enumerate()
         .last()
         .map(|(idx, _)| idx)
-}
-
-fn update_transcript_preview(ctx: &LiveContext, session: &LiveSession) {
-    if !ctx.store.state().settings.live_debug_transcript {
-        return;
-    }
-    let mut lines = Vec::new();
-    let closed = session.transcript.latest_lines(3);
-    if !closed.is_empty() {
-        lines.push(closed);
-    }
-    if session.has_pending() {
-        let pending_text = session
-            .pending_utterance
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        lines.push(format!(
-            "pending [{}-{}]: {}",
-            session.pending_from_seq.unwrap_or(0),
-            session.pending_to_seq.unwrap_or(0),
-            pending_text
-        ));
-    }
-    let text = lines.join("\n");
-    ctx.transcript_label
-        .set_text(&format!("Live transcript:\n{}", text));
-    ctx.transcript_label.set_visible(!text.is_empty());
-}
-
-fn set_live_buttons(ctx: &LiveContext, active: bool) {
-    if active {
-        ctx.live_btn.add_css_class("recording");
-        ctx.status
-            .start_activity("Live · listening", &ctx.live_btn, true);
-    } else {
-        ctx.live_btn.remove_css_class("recording");
-        ctx.status.stop_activity(&ctx.live_btn);
-    }
-    ctx.audio_btn.set_sensitive(!active);
-    ctx.listen_btn.set_sensitive(!active);
 }
 
 #[cfg(test)]

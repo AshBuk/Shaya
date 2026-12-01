@@ -281,8 +281,7 @@ pub fn build_input(
     live_btn.add_css_class("composer-tool");
     live_btn.set_tooltip_text(Some("Start Live Assistant"));
 
-    let live_runtime = Rc::new(RefCell::new(live::LiveRuntime::default()));
-    let live_ctx = live::LiveContext {
+    let live = live::LiveController::new(live::LiveContext {
         store: store.clone(),
         transcript: transcript.clone(),
         status: status.clone(),
@@ -293,16 +292,15 @@ pub fn build_input(
         live_btn: live_btn.clone(),
         recorder,
         listener,
-    };
+    });
 
     {
-        let ctx = live_ctx.clone();
-        let runtime = live_runtime.clone();
-        live_btn.connect_clicked(move |_| live::toggle(ctx.clone(), runtime.clone()));
+        let live = live.clone();
+        live_btn.connect_clicked(move |_| live.toggle());
     }
-    status.answer_btn.connect_clicked(move |_| {
-        live::request_manual_answer(live_ctx.clone(), live_runtime.clone());
-    });
+    status
+        .answer_btn
+        .connect_clicked(move |_| live.answer_now());
 
     let capture_menu = gio::Menu::new();
     capture_menu.append(Some("Select Area"), Some("chat.capture-area"));
