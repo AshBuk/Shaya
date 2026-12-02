@@ -259,6 +259,11 @@ impl Settings {
         self.llm_mut(self.provider)
     }
 
+    /// Config of the image model's provider, whose key it uses
+    pub fn image_llm_mut(&mut self) -> &mut ProviderConfig {
+        self.llm_mut(self.vision_fallback_provider)
+    }
+
     pub fn active_stt(&self) -> &ProviderConfig {
         self.stt(self.stt_provider)
     }
