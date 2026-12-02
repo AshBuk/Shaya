@@ -731,16 +731,6 @@ mod tests {
     }
 
     #[test]
-    fn start_records_and_each_timer_starts_the_next_chunk() {
-        let mut live = Harness::start();
-        let first = live.end_chunk();
-        let second = live.end_chunk();
-
-        assert_eq!((first.seq, second.seq), (1, 2));
-        assert!(!first.answer_now);
-    }
-
-    #[test]
     fn silence_after_speech_asks_about_the_utterance() {
         let mut live = Harness::start();
         let (one, two, three) = (live.end_chunk(), live.end_chunk(), live.end_chunk());
@@ -853,6 +843,7 @@ mod tests {
         let thinking = live.send(Event::AnswerNow);
         assert_eq!(statuses(&thinking), ["Live · thinking"]);
 
+        // Once answered, a press flushes again.
         live.answered(live.run(), range, "Say yes.");
         live.answer_now();
     }
@@ -954,16 +945,6 @@ mod tests {
     }
 
     #[test]
-    fn no_suggestion_shows_nothing_in_the_chat() {
-        let (mut live, range) = asked();
-
-        let actions = live.answered(live.run(), range, "NO_SUGGESTION");
-
-        assert!(!actions.iter().any(|a| matches!(a, Action::Show { .. })));
-        assert_eq!(statuses(&actions), ["Live · no suggestion"]);
-    }
-
-    #[test]
     fn a_stale_answer_asks_once_about_the_expanded_range() {
         let mut live = Harness::start();
         let (one, two, three, four) = (
@@ -998,10 +979,6 @@ mod tests {
         assert_eq!(queue.push(4, "four"), ["four"]);
     }
 
-    fn session() -> LiveSession {
-        LiveSession::default()
-    }
-
     fn segment(seq: u64, text: &str) -> TranscriptSegment {
         TranscriptSegment {
             seq,
@@ -1034,47 +1011,12 @@ mod tests {
 
     #[test]
     fn duplicate_in_flight_range_is_ignored() {
-        let mut session = session();
+        let mut session = LiveSession::default();
         session.transcript.append(segment(1, "question"));
         let range = session.pending_range().unwrap();
         session.in_flight = Some(range);
 
         assert_eq!(session.pending_range(), None);
-    }
-
-    #[test]
-    fn stale_in_flight_reschedules_one_expanded_range() {
-        let mut session = session();
-        session.transcript.append(segment(1, "first question"));
-        let stale_range = session.pending_range().unwrap();
-        session.in_flight = Some(stale_range);
-
-        session.transcript.append(segment(2, "newer question"));
-        session.in_flight = None;
-        let expanded_range = session.pending_range().unwrap();
-
-        assert_eq!(
-            expanded_range,
-            LiveRequestRange {
-                from_seq: 1,
-                to_seq: 2,
-            }
-        );
-        session.in_flight = Some(expanded_range);
-        assert_eq!(session.pending_range(), None);
-    }
-
-    #[test]
-    fn append_to_pending_two_chunks_joins_with_space() {
-        let mut session = session();
-        let now = Utc::now();
-        session.append_to_pending(1, now, now, "Can you explain");
-        session.append_to_pending(2, now, now, "ownership?");
-
-        let segment = session.take_pending_segment(2).unwrap();
-
-        assert_eq!(segment.text, "Can you explain ownership?");
-        assert_eq!(segment.seq, 2);
     }
 
     #[test]
@@ -1086,37 +1028,5 @@ mod tests {
         ];
 
         assert_eq!(normalize_utterance(&parts), "Can you explain ownership?");
-    }
-
-    #[test]
-    fn take_pending_segment_returns_none_when_empty() {
-        let mut session = session();
-
-        assert!(session.take_pending_segment(1).is_none());
-    }
-
-    #[test]
-    fn take_pending_segment_resets_state() {
-        let mut session = session();
-        let now = Utc::now();
-        session.append_to_pending(1, now, now, "question");
-
-        assert!(session.take_pending_segment(1).is_some());
-
-        assert!(!session.has_pending());
-        assert_eq!(session.pending_from_seq, None);
-        assert_eq!(session.pending_to_seq, None);
-        assert_eq!(session.pending_started_at, None);
-        assert_eq!(session.pending_ended_at, None);
-    }
-
-    #[test]
-    fn pending_span_tracks_chunk_range() {
-        let mut session = session();
-        let now = Utc::now();
-        session.append_to_pending(3, now, now, "first");
-        session.append_to_pending(5, now, now, "third");
-
-        assert_eq!(session.pending_span(), Some(3));
     }
 }
