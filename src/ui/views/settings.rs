@@ -317,7 +317,11 @@ fn scale_row(
     (row, scale)
 }
 
-fn ai_provider_group(store: &Store) -> adw::PreferencesGroup {
+/// `on_provider_change` runs after another provider is selected.
+fn ai_provider_group(
+    store: &Store,
+    on_provider_change: impl Fn() + 'static,
+) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     group.set_title("AI Provider");
     let (provider, server) = {
@@ -383,18 +387,44 @@ fn ai_provider_group(store: &Store) -> adw::PreferencesGroup {
             .unwrap_or_default();
         store.update(|s| s.settings.provider = provider);
         rows.show(&store);
+        on_provider_change();
     });
 
     group
 }
 
+/// Key of the image model's provider. Hidden while that provider is the one
+/// selected above, whose rows already edit the same key.
+#[derive(Clone)]
+struct ImageKeyRow {
+    row: adw::PasswordEntryRow,
+    syncing: Rc<Cell<bool>>,
+}
+
+impl ImageKeyRow {
+    fn show(&self, store: &Store) {
+        let (key, separate) = {
+            let settings = &store.state().settings;
+            let provider = settings.vision_fallback_provider;
+            (
+                settings.llm(provider).api_key.clone(),
+                provider != settings.provider,
+            )
+        };
+        self.syncing.set(true);
+        self.row.set_text(&key);
+        self.syncing.set(false);
+        self.row.set_visible(separate);
+    }
+}
+
 /// Model for requests with images when the selected model cannot read them
-fn image_model_group(store: &Store) -> adw::PreferencesGroup {
+fn image_model_group(store: &Store) -> (adw::PreferencesGroup, ImageKeyRow) {
     let group = adw::PreferencesGroup::new();
     group.set_title("Image Model");
     group.set_description(Some(
-        "Used when the selected model cannot read images. It uses the API key of its \
-         provider: select that provider above to enter the key.",
+        "Used when the selected model cannot read images. \
+         It shares the API key of its provider with the AI Provider section.",
     ));
     let (provider, model) = {
         let settings = &store.state().settings;
@@ -412,6 +442,22 @@ fn image_model_group(store: &Store) -> adw::PreferencesGroup {
     );
     group.add(&provider_row);
 
+    let key = ImageKeyRow {
+        row: adw::PasswordEntryRow::new(),
+        syncing: Rc::default(),
+    };
+    key.row.set_title("API Key");
+    group.add(&key.row);
+    key.show(store);
+
+    let store_c = store.clone();
+    let syncing = key.syncing.clone();
+    key.row.connect_changed(move |row| {
+        if !syncing.get() {
+            store_c.update(|s| s.settings.image_llm_mut().api_key = row.text().to_string());
+        }
+    });
+
     let picker = ModelPicker::new(&group, "Model");
     picker.show(vision_choices(provider), &model);
 
@@ -420,7 +466,7 @@ fn image_model_group(store: &Store) -> adw::PreferencesGroup {
         store_c.update(|s| s.settings.vision_fallback_model = id.to_string());
     });
 
-    let store = store.clone();
+    let (store, key_c) = (store.clone(), key.clone());
     provider_row.connect_selected_notify(move |row| {
         let provider = AiProvider::CLOUD
             .get(row.selected() as usize)
@@ -431,10 +477,11 @@ fn image_model_group(store: &Store) -> adw::PreferencesGroup {
             s.settings.vision_fallback_provider = provider;
             s.settings.vision_fallback_model = model.to_string();
         });
+        key_c.show(&store);
         picker.show(vision_choices(provider), model);
     });
 
-    group
+    (group, key)
 }
 
 fn stt_group(store: &Store) -> adw::PreferencesGroup {
@@ -569,8 +616,10 @@ fn appearance_group(store: &Store) -> adw::PreferencesGroup {
 /// Build the settings view
 pub fn build(store: Store) -> GtkBox {
     let page = adw::PreferencesPage::new();
-    page.add(&ai_provider_group(&store));
-    page.add(&image_model_group(&store));
+    let (image_group, image_key) = image_model_group(&store);
+    let store_c = store.clone();
+    page.add(&ai_provider_group(&store, move || image_key.show(&store_c)));
+    page.add(&image_group);
     page.add(&stt_group(&store));
     page.add(&live_group(&store));
     page.add(&appearance_group(&store));

@@ -143,6 +143,8 @@ In `Settings` each provider keeps its API key and model together in a `ProviderC
 
 Conversations are read through `store.history()` and change through `store.save_conversation()` and `store.delete_conversation()`, which write at once and return the result. The list in memory changes only after its file did. A retry after a failed save writes the same conversation again instead of adding a second one.
 
+Live decides in `core::live::LiveScheduler` and acts in `LiveController` in the chat view. The scheduler takes events (Start, Stop, a chunk timer, Answer now, a finished transcription or answer) and returns actions: record the next chunk, ask the LLM, show an answer, set the status. It reads no clock and no settings, so tests drive it directly. The controller owns the recorder, the timers and the requests, and reports their results back as events. Each Start begins a new run, and results from an earlier run are dropped. An answer whose chat was cleared or replaced is not shown.
+
 ### Persistence
 - **Config:** `~/.config/shaya/settings.json`
 - **Settings:** stored in `settings.json`
