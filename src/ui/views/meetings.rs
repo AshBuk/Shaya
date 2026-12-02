@@ -7,7 +7,7 @@
 //! Meetings View - Record, transcribe, and analyze meetings
 
 use crate::core::audio::meet_recorder::{convert_meeting_to_opus, MeetingRecorder};
-use crate::core::meeting::{self, MeetingManager, MeetingStatus};
+use crate::core::meeting::{self, Meeting, MeetingManager, MeetingStatus};
 use crate::ui::store::Store;
 use adw::prelude::*;
 use anyhow::Context;
@@ -292,43 +292,169 @@ impl MeetingList {
         }
 
         let meetings = MeetingManager::list();
-
-        if meetings.is_empty() {
+        let content: gtk4::Widget = if meetings.is_empty() {
             let status = adw::StatusPage::new();
             status.set_icon_name(Some("media-record-symbolic"));
             status.set_title("No Meetings Yet");
             status.set_description(Some("Start a recording to capture meeting audio"));
-
-            let scroll = ScrolledWindow::builder()
-                .hscrollbar_policy(PolicyType::Never)
-                .vscrollbar_policy(PolicyType::Automatic)
-                .vexpand(true)
-                .child(&status)
-                .build();
-            container.append(&scroll);
+            status.upcast()
         } else {
-            let list = gtk4::ListBox::new();
-            list.set_selection_mode(gtk4::SelectionMode::None);
+            let list = ListBox::new();
+            list.set_selection_mode(SelectionMode::None);
             list.add_css_class("boxed-list");
             list.set_margin_top(8);
             list.set_margin_bottom(12);
             list.set_margin_start(12);
             list.set_margin_end(12);
-
             for meeting in &meetings {
-                let row = build_meeting_row(meeting, self);
-                list.append(&row);
+                list.append(&self.row(meeting));
             }
+            list.upcast()
+        };
 
-            let scroll = ScrolledWindow::builder()
-                .hscrollbar_policy(PolicyType::Never)
-                .vscrollbar_policy(PolicyType::Automatic)
-                .vexpand(true)
-                .child(&list)
-                .build();
+        let scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .vscrollbar_policy(PolicyType::Automatic)
+            .vexpand(true)
+            .child(&content)
+            .build();
+        container.append(&scroll);
+    }
 
-            container.append(&scroll);
+    /// Title, status line and the actions the meeting's status allows
+    fn row(&self, meeting: &Meeting) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        row.set_title(&meeting.title);
+
+        let status_icon = match meeting.status {
+            MeetingStatus::Completed => "📁",
+            MeetingStatus::Converting => "🔄",
+            MeetingStatus::Transcribing => "⏳",
+            MeetingStatus::Transcribed => "📝",
+            MeetingStatus::Analyzed => "✅",
+            MeetingStatus::Recording => "🔴",
+        };
+        let mic_text = if meeting.has_mic { " 🎤" } else { "" };
+        let problem = meeting
+            .last_error
+            .as_deref()
+            .map_or(String::new(), |e| format!("\n⚠️ {e}"));
+        // Provider error text is not Pango markup.
+        row.set_use_markup(false);
+        row.set_subtitle(&format!(
+            "{} {} • {}{} • {}{}",
+            status_icon,
+            meeting.status,
+            MeetingManager::format_duration(meeting.duration_secs),
+            mic_text,
+            meeting.started_at_display(),
+            problem
+        ));
+
+        row.add_suffix(&self.actions(meeting));
+        row
+    }
+
+    /// Play | Transcribe → Analyze → View | Delete, by status
+    fn actions(&self, meeting: &Meeting) -> GtkBox {
+        let actions = GtkBox::new(Orientation::Horizontal, 4);
+        actions.set_valign(gtk4::Align::Center);
+        let running = self.operations.running(&meeting.id);
+
+        if meeting.status != MeetingStatus::Recording {
+            actions.append(&play_button(&meeting.id));
         }
+        match meeting.status {
+            MeetingStatus::Completed => {
+                let button = operation_button("document-edit-symbolic", "Transcribe", running);
+                let (list, id) = (self.clone(), meeting.id.clone());
+                button.connect_clicked(move |_| list.transcribe(&id));
+                actions.append(&button);
+            }
+            MeetingStatus::Transcribed => {
+                let button = operation_button("starred-symbolic", "Analyze with AI", running);
+                let (list, id) = (self.clone(), meeting.id.clone());
+                button.connect_clicked(move |_| list.analyze(&id));
+                actions.append(&button);
+            }
+            _ => {}
+        }
+        if matches!(
+            meeting.status,
+            MeetingStatus::Transcribed | MeetingStatus::Analyzed
+        ) {
+            actions.append(&view_button(meeting));
+        }
+
+        // Recording, conversion and running operations still write to the meeting directory.
+        let busy = running.is_some()
+            || matches!(
+                meeting.status,
+                MeetingStatus::Recording | MeetingStatus::Converting | MeetingStatus::Transcribing
+            );
+        if !busy {
+            let button = Button::from_icon_name("user-trash-symbolic");
+            button.set_tooltip_text(Some("Delete meeting"));
+            button.add_css_class("flat");
+            button.set_valign(gtk4::Align::Center);
+            let (list, id) = (self.clone(), meeting.id.clone());
+            button.connect_clicked(move |button| list.confirm_delete(button, &id));
+            actions.append(&button);
+        }
+        actions
+    }
+
+    fn transcribe(&self, meeting_id: &str) {
+        let (provider, key, model) = {
+            let settings = &self.store.state().settings;
+            let stt = settings.active_stt();
+            (
+                settings.stt_provider,
+                stt.api_key.clone(),
+                stt.model.clone(),
+            )
+        };
+        if key.is_empty() {
+            return self.show_notice("Set STT API key in Settings first");
+        }
+        let Some(running) = self.operations.start(meeting_id, Operation::Transcription) else {
+            return;
+        };
+
+        MeetingManager::update(meeting_id, |m| {
+            m.status = MeetingStatus::Transcribing;
+            m.last_error = None;
+        });
+        let (id, failed_id) = (meeting_id.to_string(), meeting_id.to_string());
+        self.run(
+            running,
+            move || meeting::transcribe_meeting(&id, provider, &key, &model),
+            move |failure| {
+                if let Some(failure) = failure {
+                    MeetingManager::update(&failed_id, |m| {
+                        m.status = MeetingStatus::Completed;
+                        m.last_error = Some(failure);
+                    });
+                }
+            },
+        );
+    }
+
+    fn analyze(&self, meeting_id: &str) {
+        let route = self.store.state().settings.chat_route(false);
+        if let Some(missing) = route.missing() {
+            return self.show_notice(missing);
+        }
+        let Some(running) = self.operations.start(meeting_id, Operation::Analysis) else {
+            return;
+        };
+
+        let (id, done_id) = (meeting_id.to_string(), meeting_id.to_string());
+        self.run(
+            running,
+            move || meeting::analyze_meeting(&id, &route),
+            move |failure| MeetingManager::update(&done_id, |m| m.last_error = failure),
+        );
     }
 
     /// Run `work` for the claimed meeting on a worker thread. `done` gets the
@@ -359,94 +485,11 @@ impl MeetingList {
         });
         self.rebuild();
     }
-}
 
-/// Build a single meeting row: title/subtitle + action buttons
-fn build_meeting_row(
-    meeting: &crate::core::meeting::Meeting,
-    list: &MeetingList,
-) -> adw::ActionRow {
-    let row = adw::ActionRow::new();
-    row.set_title(&meeting.title);
-
-    let status_icon = match meeting.status {
-        MeetingStatus::Completed => "📁",
-        MeetingStatus::Converting => "🔄",
-        MeetingStatus::Transcribing => "⏳",
-        MeetingStatus::Transcribed => "📝",
-        MeetingStatus::Analyzed => "✅",
-        MeetingStatus::Recording => "🔴",
-    };
-
-    let mic_text = if meeting.has_mic { " 🎤" } else { "" };
-    let problem = meeting
-        .last_error
-        .as_deref()
-        .map_or(String::new(), |e| format!("\n⚠️ {e}"));
-    // Provider error text is not Pango markup.
-    row.set_use_markup(false);
-    row.set_subtitle(&format!(
-        "{} {} • {}{} • {}{}",
-        status_icon,
-        meeting.status,
-        MeetingManager::format_duration(meeting.duration_secs),
-        mic_text,
-        meeting.started_at_display(),
-        problem
-    ));
-
-    row.add_suffix(&build_meeting_actions(meeting, list));
-    row
-}
-
-/// Build the full action button strip for a meeting row:
-/// play | [transcription controls] | delete
-fn build_meeting_actions(meeting: &crate::core::meeting::Meeting, list: &MeetingList) -> GtkBox {
-    let actions = GtkBox::new(Orientation::Horizontal, 4);
-    actions.set_valign(gtk4::Align::Center);
-
-    // Play button (available for all non-recording meetings)
-    if meeting.status != MeetingStatus::Recording {
-        let play_btn = Button::from_icon_name("media-playback-start-symbolic");
-        play_btn.set_tooltip_text(Some("Play recording"));
-        play_btn.add_css_class("flat");
-        play_btn.set_valign(gtk4::Align::Center);
-
-        let meeting_id = meeting.id.clone();
-        play_btn.connect_clicked(move |_| {
-            if let Some(path) = MeetingManager::find_playback_file(&meeting_id) {
-                if let Err(e) = open_with_system(&path) {
-                    tracing::error!("Failed to open audio: {e:#}");
-                }
-            }
-        });
-        actions.append(&play_btn);
-    }
-
-    // Status-dependent transcription pipeline buttons
-    actions.append(&build_transcription_controls(meeting, list));
-
-    // Recording, conversion and running operations still write to the meeting directory.
-    if list.operations.running(&meeting.id).is_some()
-        || matches!(
-            meeting.status,
-            MeetingStatus::Recording | MeetingStatus::Converting | MeetingStatus::Transcribing
-        )
-    {
-        return actions;
-    }
-
-    let delete_btn = Button::from_icon_name("user-trash-symbolic");
-    delete_btn.set_tooltip_text(Some("Delete meeting"));
-    delete_btn.add_css_class("flat");
-    delete_btn.set_valign(gtk4::Align::Center);
-
-    let meeting_id = meeting.id.clone();
-    let list_c = list.clone();
-
-    delete_btn.connect_clicked(move |btn| {
+    fn confirm_delete(&self, button: &Button, meeting_id: &str) {
         let dialog = adw::MessageDialog::new(
-            btn.root()
+            button
+                .root()
                 .and_then(|r| r.downcast::<gtk4::Window>().ok())
                 .as_ref(),
             Some("Delete meeting recording?"),
@@ -457,143 +500,59 @@ fn build_meeting_actions(meeting: &crate::core::meeting::Meeting, list: &Meeting
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
 
-        let meeting_id_c = meeting_id.clone();
-        let list_cc = list_c.clone();
-
-        dialog.connect_response(None, move |d, response| {
+        let (list, id) = (self.clone(), meeting_id.to_string());
+        dialog.connect_response(None, move |dialog, response| {
             if response == "delete" {
-                if let Err(e) = MeetingManager::delete(&meeting_id_c) {
-                    tracing::error!("Failed to delete meeting: {}", e);
+                if let Err(e) = MeetingManager::delete(&id) {
+                    tracing::error!("Failed to delete meeting: {e}");
                 }
-                list_cc.rebuild();
+                list.rebuild();
             }
-            d.close();
+            dialog.close();
         });
         dialog.present();
-    });
-    actions.append(&delete_btn);
-    actions
+    }
 }
 
-/// Build status-dependent transcription pipeline buttons:
-/// Transcribe (Completed) → Analyze (Transcribed) → View (Transcribed | Analyzed)
-fn build_transcription_controls(
-    meeting: &crate::core::meeting::Meeting,
-    list: &MeetingList,
-) -> GtkBox {
-    let controls = GtkBox::new(Orientation::Horizontal, 4);
-    controls.set_valign(gtk4::Align::Center);
-    let running = list.operations.running(&meeting.id);
-
-    // Transcribe button (only if completed, not yet transcribed)
-    if meeting.status == MeetingStatus::Completed {
-        let transcribe_btn = operation_button("document-edit-symbolic", "Transcribe", running);
-
-        let meeting_id = meeting.id.clone();
-        let list_c = list.clone();
-
-        transcribe_btn.connect_clicked(move |_| {
-            let (stt_provider, stt_key, stt_model) = {
-                let s = list_c.store.state();
-                (
-                    s.settings.stt_provider,
-                    s.settings.active_stt().api_key.clone(),
-                    s.settings.active_stt().model.clone(),
-                )
-            };
-            if stt_key.is_empty() {
-                return list_c.show_notice("Set STT API key in Settings first");
+fn play_button(meeting_id: &str) -> Button {
+    let button = Button::from_icon_name("media-playback-start-symbolic");
+    button.set_tooltip_text(Some("Play recording"));
+    button.add_css_class("flat");
+    button.set_valign(gtk4::Align::Center);
+    let id = meeting_id.to_string();
+    button.connect_clicked(move |_| {
+        if let Some(path) = MeetingManager::find_playback_file(&id) {
+            if let Err(e) = open_with_system(&path) {
+                tracing::error!("Failed to open audio: {e:#}");
             }
-            let Some(running) = list_c
-                .operations
-                .start(&meeting_id, Operation::Transcription)
-            else {
-                return;
-            };
+        }
+    });
+    button
+}
 
-            MeetingManager::update(&meeting_id, |m| {
-                m.status = MeetingStatus::Transcribing;
-                m.last_error = None;
-            });
+/// Shows the transcript, with the analysis above it once there is one.
+fn view_button(meeting: &Meeting) -> Button {
+    let button = Button::from_icon_name("document-open-symbolic");
+    button.set_tooltip_text(Some("View transcript"));
+    button.add_css_class("flat");
+    button.set_valign(gtk4::Align::Center);
 
-            let id = meeting_id.clone();
-            let failed_id = meeting_id.clone();
-            list_c.run(
-                running,
-                move || meeting::transcribe_meeting(&id, stt_provider, &stt_key, &stt_model),
-                move |failure| {
-                    if let Some(failure) = failure {
-                        MeetingManager::update(&failed_id, |m| {
-                            m.status = MeetingStatus::Completed;
-                            m.last_error = Some(failure);
-                        });
-                    }
-                },
-            );
-        });
-        controls.append(&transcribe_btn);
-    }
-
-    // Analyze button (only if transcribed, not yet analyzed)
-    if meeting.status == MeetingStatus::Transcribed {
-        let analyze_btn = operation_button("starred-symbolic", "Analyze with AI", running);
-
-        let meeting_id = meeting.id.clone();
-        let list_c = list.clone();
-
-        analyze_btn.connect_clicked(move |_| {
-            let route = list_c.store.state().settings.chat_route(false);
-            if let Some(missing) = route.missing() {
-                return list_c.show_notice(missing);
-            }
-            let Some(running) = list_c.operations.start(&meeting_id, Operation::Analysis) else {
-                return;
-            };
-
-            let id = meeting_id.clone();
-            let done_id = meeting_id.clone();
-            list_c.run(
-                running,
-                move || meeting::analyze_meeting(&id, &route),
-                move |failure| MeetingManager::update(&done_id, |m| m.last_error = failure),
-            );
-        });
-        controls.append(&analyze_btn);
-    }
-
-    // View transcript/analysis button (if available)
-    if matches!(
-        meeting.status,
-        MeetingStatus::Transcribed | MeetingStatus::Analyzed
-    ) {
-        let view_btn = Button::from_icon_name("document-open-symbolic");
-        view_btn.set_tooltip_text(Some("View transcript"));
-        view_btn.add_css_class("flat");
-        view_btn.set_valign(gtk4::Align::Center);
-
-        let meeting_id = meeting.id.clone();
-        let meeting_title = meeting.title.clone();
-        let has_analysis = meeting.status == MeetingStatus::Analyzed;
-
-        view_btn.connect_clicked(move |btn| {
-            let window = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
-
-            let content = if has_analysis {
-                let analysis = MeetingManager::get_analysis(&meeting_id).unwrap_or_default();
-                let transcript = MeetingManager::get_transcript(&meeting_id).unwrap_or_default();
-                format!(
-                    "=== AI Analysis ===\n\n{}\n\n=== Transcript ===\n\n{}",
-                    analysis, transcript
-                )
-            } else {
-                MeetingManager::get_transcript(&meeting_id).unwrap_or_default()
-            };
-
-            show_transcript_dialog(window.as_ref(), &meeting_title, &content);
-        });
-        controls.append(&view_btn);
-    }
-    controls
+    let (id, title) = (meeting.id.clone(), meeting.title.clone());
+    let has_analysis = meeting.status == MeetingStatus::Analyzed;
+    button.connect_clicked(move |button| {
+        let window = button
+            .root()
+            .and_then(|r| r.downcast::<gtk4::Window>().ok());
+        let transcript = MeetingManager::get_transcript(&id).unwrap_or_default();
+        let content = if has_analysis {
+            let analysis = MeetingManager::get_analysis(&id).unwrap_or_default();
+            format!("=== AI Analysis ===\n\n{analysis}\n\n=== Transcript ===\n\n{transcript}")
+        } else {
+            transcript
+        };
+        show_transcript_dialog(window.as_ref(), &title, &content);
+    });
+    button
 }
 
 /// A row button that starts an operation. While one runs on the meeting, it shows
