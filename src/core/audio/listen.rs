@@ -117,41 +117,41 @@ impl ListenRecorder {
         let output = self.output_path.to_string_lossy().to_string();
 
         // Prefer parecord for monitor sources (better PulseAudio compatibility)
-        if crate::core::utils::command_exists("parecord") {
-            if let Some(monitor) = Self::find_pulse_monitor() {
-                return Ok((
-                    "parecord",
-                    vec![
-                        format!("--device={}", monitor),
-                        "--format=s16le".to_string(),
-                        "--rate=16000".to_string(),
-                        "--channels=1".to_string(),
-                        "--file-format=wav".to_string(),
-                        output,
-                    ],
-                ));
-            }
+        if crate::core::utils::command_exists("parecord")
+            && let Some(monitor) = Self::find_pulse_monitor()
+        {
+            return Ok((
+                "parecord",
+                vec![
+                    format!("--device={}", monitor),
+                    "--format=s16le".to_string(),
+                    "--rate=16000".to_string(),
+                    "--channels=1".to_string(),
+                    "--file-format=wav".to_string(),
+                    output,
+                ],
+            ));
         }
 
         // Fallback to PipeWire native
-        if crate::core::utils::command_exists("pw-record") {
-            if let Some(sink) = Self::find_pipewire_sink() {
-                return Ok((
-                    "pw-record",
-                    vec![
-                        // Record what the sink plays. PipeWire has no `<sink>.monitor`
-                        // node, and an unknown target falls back to the microphone.
-                        "-P".to_string(),
-                        "{ stream.capture.sink=true }".to_string(),
-                        "--target".to_string(),
-                        sink,
-                        "--format=s16".to_string(),
-                        "--rate=16000".to_string(),
-                        "--channels=1".to_string(),
-                        output,
-                    ],
-                ));
-            }
+        if crate::core::utils::command_exists("pw-record")
+            && let Some(sink) = Self::find_pipewire_sink()
+        {
+            return Ok((
+                "pw-record",
+                vec![
+                    // Record what the sink plays. PipeWire has no `<sink>.monitor`
+                    // node, and an unknown target falls back to the microphone.
+                    "-P".to_string(),
+                    "{ stream.capture.sink=true }".to_string(),
+                    "--target".to_string(),
+                    sink,
+                    "--format=s16".to_string(),
+                    "--rate=16000".to_string(),
+                    "--channels=1".to_string(),
+                    output,
+                ],
+            ));
         }
 
         bail!("No monitor source found. Make sure audio is playing.")

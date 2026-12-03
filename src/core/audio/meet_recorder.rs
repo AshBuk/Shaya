@@ -71,10 +71,10 @@ impl MeetingRecorder {
         if let Err(e) = self.system_recorder.stop() {
             problems.push(format!("System audio: {e:#}"));
         }
-        if let Some(ref mut mic) = self.mic_recorder {
-            if let Err(e) = mic.stop() {
-                problems.push(format!("Microphone: {e:#}"));
-            }
+        if let Some(ref mut mic) = self.mic_recorder
+            && let Err(e) = mic.stop()
+        {
+            problems.push(format!("Microphone: {e:#}"));
         }
 
         // Update meeting metadata

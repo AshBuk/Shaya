@@ -521,10 +521,10 @@ fn play_button(meeting_id: &str) -> Button {
     button.set_valign(gtk4::Align::Center);
     let id = meeting_id.to_string();
     button.connect_clicked(move |_| {
-        if let Some(path) = MeetingManager::find_playback_file(&id) {
-            if let Err(e) = open_with_system(&path) {
-                tracing::error!("Failed to open audio: {e:#}");
-            }
+        if let Some(path) = MeetingManager::find_playback_file(&id)
+            && let Err(e) = open_with_system(&path)
+        {
+            tracing::error!("Failed to open audio: {e:#}");
         }
     });
     button
