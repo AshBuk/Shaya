@@ -30,7 +30,7 @@ serde_json = "1"
 anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = "0.3"
-dirs = "5.0"
+dirs = "6"
 
 # HTTP client (AI/STT APIs) - blocking, wrapped in gio::spawn_blocking
 ureq = { version = "2.10", features = ["json"] }
