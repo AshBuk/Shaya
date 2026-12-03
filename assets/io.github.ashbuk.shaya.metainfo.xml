@@ -64,6 +64,9 @@
     <binary>shaya</binary>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-03">
+      <description><p>Separate API key for the image model, history in its own files</p></description>
+    </release>
     <release version="0.1.1" date="2026-11-29">
       <description><p>Chat replies render Markdown with clickable links</p></description>
     </release>
