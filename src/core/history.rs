@@ -294,6 +294,7 @@ mod tests {
         let now = Utc::now().timestamp_millis();
         let broken: Vec<_> = (now..now + 50)
             .map(|ms| dir.join(format!("{ms}.json")))
+            .filter(|path| !path.exists())
             .collect();
         for path in &broken {
             fs::write(path, "{ broken").unwrap();
