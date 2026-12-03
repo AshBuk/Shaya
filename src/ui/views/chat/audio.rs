@@ -10,7 +10,7 @@ use super::messaging::input_text;
 use super::status::StatusBar;
 use super::task::{self, ChatScope};
 use crate::core::api::WhisperClient;
-use crate::core::audio::{analyze_audio_file, AudioRecorder, ListenRecorder, VadConfig};
+use crate::core::audio::{AudioRecorder, ListenRecorder, VadConfig, analyze_audio_file};
 use crate::core::state::Session;
 use crate::core::utils;
 use crate::ui::store::Store;

@@ -658,20 +658,24 @@ mod tests {
                 seq,
             });
             match actions.as_slice() {
-                [Action::Record {
-                    finished: Some(chunk),
-                    ..
-                }] => *chunk,
+                [
+                    Action::Record {
+                        finished: Some(chunk),
+                        ..
+                    },
+                ] => *chunk,
                 other => panic!("expected one recording, got {other:?}"),
             }
         }
 
         fn answer_now(&mut self) -> Chunk {
             match self.send(Event::AnswerNow).as_slice() {
-                [Action::Record {
-                    finished: Some(chunk),
-                    ..
-                }] => *chunk,
+                [
+                    Action::Record {
+                        finished: Some(chunk),
+                        ..
+                    },
+                ] => *chunk,
                 other => panic!("expected the chunk flushed, got {other:?}"),
             }
         }

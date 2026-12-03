@@ -9,10 +9,10 @@
 
 mod parse;
 
-pub use parse::{split_blocks, Block};
+pub use parse::{Block, split_blocks};
 
 use gtk4::prelude::*;
-use gtk4::{gdk, glib, pango, TextBuffer, TextTag, TextTagTable, TextView, TextWindowType};
+use gtk4::{TextBuffer, TextTag, TextTagTable, TextView, TextWindowType, gdk, glib, pango};
 use libadwaita as adw;
 use std::cell::RefCell;
 use std::rc::Rc;

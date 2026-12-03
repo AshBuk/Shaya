@@ -685,10 +685,11 @@ mod tests {
             "Name   │ Value\n───────┼──────\nA      │     1\nLonger │    22"
         );
         assert_eq!(tagged(&s, "bold"), ["Name", "Value", "A"]);
-        assert!(s
-            .iter()
-            .filter(|span| span.text != "\n")
-            .all(|span| span.tags.contains(&"table")));
+        assert!(
+            s.iter()
+                .filter(|span| span.text != "\n")
+                .all(|span| span.tags.contains(&"table"))
+        );
     }
 
     #[test]

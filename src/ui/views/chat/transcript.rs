@@ -11,8 +11,8 @@ use crate::core::state::{ImageData, Message, Role, Session};
 use base64::Engine;
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, glib, Align, Box as GtkBox, Button, Label, Orientation, Picture, PolicyType,
-    ScrolledWindow, Stack, TextBuffer, TextTagTable, TextView, WrapMode,
+    Align, Box as GtkBox, Button, Label, Orientation, Picture, PolicyType, ScrolledWindow, Stack,
+    TextBuffer, TextTagTable, TextView, WrapMode, gdk, glib,
 };
 use std::cell::Cell;
 use std::rc::Rc;

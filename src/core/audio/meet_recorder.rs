@@ -10,7 +10,7 @@
 use super::capture::AudioRecorder;
 use super::listen::ListenRecorder;
 use crate::core::meeting::{Meeting, MeetingManager, MeetingStatus};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::{Command, Stdio};
 

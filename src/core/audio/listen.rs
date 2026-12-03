@@ -9,7 +9,7 @@
 //! Records what the user hears (e.g., meeting audio, video calls).
 //! Uses PipeWire/PulseAudio monitor source for loopback capture.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Child, Command};

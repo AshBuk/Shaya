@@ -14,7 +14,7 @@
 //! stored by the lock holder, then exits.
 
 use crate::core::utils;
-use nix::sys::signal::{kill, Signal};
+use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};

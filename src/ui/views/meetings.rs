@@ -6,7 +6,7 @@
 
 //! Meetings View - Record, transcribe, and analyze meetings
 
-use crate::core::audio::meet_recorder::{convert_meeting_to_opus, MeetingRecorder};
+use crate::core::audio::meet_recorder::{MeetingRecorder, convert_meeting_to_opus};
 use crate::core::meeting::{self, Meeting, MeetingManager, MeetingStatus};
 use crate::ui::store::Store;
 use adw::prelude::*;
@@ -19,8 +19,8 @@ use gtk4::{
 use libadwaita as adw;
 use libadwaita::prelude::MessageDialogExt;
 use std::cell::RefCell;
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 /// A paid request running for a meeting.

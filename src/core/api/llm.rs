@@ -11,7 +11,7 @@ use crate::core::models::{max_images, supports_effort};
 use crate::core::state::{AiProvider, ChatRoute, Message, Role};
 use anyhow::Result;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const ANTHROPIC_MAX_TOKENS: u32 = 16384;
@@ -515,10 +515,12 @@ mod tests {
             ..ChatOptions::default()
         };
 
-        assert!(local
-            .openai_body(&messages, "", ChatOptions::default())
-            .get("max_tokens")
-            .is_none());
+        assert!(
+            local
+                .openai_body(&messages, "", ChatOptions::default())
+                .get("max_tokens")
+                .is_none()
+        );
         assert_eq!(local.openai_body(&messages, "", lowered)["max_tokens"], 100);
     }
 

@@ -8,14 +8,14 @@
 
 use crate::core::api::list_models;
 use crate::core::models::{
-    default_vision_model, models_for_provider, stt_models_for_provider, ModelInfo,
+    ModelInfo, default_vision_model, models_for_provider, stt_models_for_provider,
 };
 use crate::core::state::{
-    AiProvider, ProviderConfig, Settings, SttProvider, LIVE_CHUNK_MAX_SECS, LIVE_CHUNK_MIN_SECS,
+    AiProvider, LIVE_CHUNK_MAX_SECS, LIVE_CHUNK_MIN_SECS, ProviderConfig, Settings, SttProvider,
 };
 use crate::ui::store::Store;
 use adw::prelude::*;
-use gtk4::{gio, glib, Box as GtkBox, PolicyType, ScrolledWindow, StringList};
+use gtk4::{Box as GtkBox, PolicyType, ScrolledWindow, StringList, gio, glib};
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
