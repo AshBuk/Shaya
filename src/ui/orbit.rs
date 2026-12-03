@@ -5,7 +5,7 @@ use super::layer_shell::{self, Visible};
 use super::store::Store;
 use gtk4::prelude::*;
 use gtk4::{
-    gio, Align, ApplicationWindow, Box as GtkBox, Button, Fixed, Image, Label, Orientation,
+    Align, ApplicationWindow, Box as GtkBox, Button, Fixed, Image, Label, Orientation, gio,
 };
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};

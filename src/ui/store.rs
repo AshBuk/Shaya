@@ -95,10 +95,10 @@ impl Store {
 
     /// Write a pending change. Runs when the timer fires, and at exit, where it never would.
     pub fn flush(&self) {
-        if self.0.dirty.get() {
-            if let Err(e) = self.save_now() {
-                tracing::error!("Failed to save settings: {e:#}");
-            }
+        if self.0.dirty.get()
+            && let Err(e) = self.save_now()
+        {
+            tracing::error!("Failed to save settings: {e:#}");
         }
     }
 

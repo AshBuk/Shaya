@@ -8,7 +8,7 @@
 
 use super::status::StatusBar;
 use super::task::{self, ChatScope};
-use super::transcript::{image_texture, Transcript, SCREENSHOT_NOTE, SCREENSHOT_ONLY};
+use super::transcript::{SCREENSHOT_NOTE, SCREENSHOT_ONLY, Transcript, image_texture};
 use crate::core::api::LlmClient;
 use crate::core::capture;
 use crate::core::state::{ImageData, Message, Role};

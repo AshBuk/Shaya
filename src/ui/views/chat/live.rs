@@ -11,10 +11,10 @@ use super::status::StatusBar;
 use super::task::ChatScope;
 use super::transcript::Transcript;
 use crate::core::api::{ChatOptions, LlmClient, WhisperClient};
-use crate::core::audio::{analyze_audio_file, AudioRecorder, ListenRecorder, VadConfig};
+use crate::core::audio::{AudioRecorder, ListenRecorder, VadConfig, analyze_audio_file};
 use crate::core::live::{
-    live_transcript_message, Action, Chunk, Event, Heard, LiveRequestRange, LiveScheduler,
-    LIVE_SYSTEM_PROMPT,
+    Action, Chunk, Event, Heard, LIVE_SYSTEM_PROMPT, LiveRequestRange, LiveScheduler,
+    live_transcript_message,
 };
 use crate::core::state::{AiProvider, AppState, ImageData, Message, Role};
 use crate::core::utils;

@@ -8,7 +8,7 @@
 
 use crate::core::state::Session;
 use crate::ui::store::Store;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use gtk4::gio;
 
 /// The chat a background action belongs to. Clearing the chat or opening another

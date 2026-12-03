@@ -6,7 +6,7 @@
 
 //! Meetings View - Record, transcribe, and analyze meetings
 
-use crate::core::audio::meet_recorder::{convert_meeting_to_opus, MeetingRecorder};
+use crate::core::audio::meet_recorder::{MeetingRecorder, convert_meeting_to_opus};
 use crate::core::meeting::{self, Meeting, MeetingManager, MeetingStatus};
 use crate::ui::store::Store;
 use adw::prelude::*;
@@ -19,8 +19,8 @@ use gtk4::{
 use libadwaita as adw;
 use libadwaita::prelude::MessageDialogExt;
 use std::cell::RefCell;
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 /// A paid request running for a meeting.
@@ -521,10 +521,10 @@ fn play_button(meeting_id: &str) -> Button {
     button.set_valign(gtk4::Align::Center);
     let id = meeting_id.to_string();
     button.connect_clicked(move |_| {
-        if let Some(path) = MeetingManager::find_playback_file(&id) {
-            if let Err(e) = open_with_system(&path) {
-                tracing::error!("Failed to open audio: {e:#}");
-            }
+        if let Some(path) = MeetingManager::find_playback_file(&id)
+            && let Err(e) = open_with_system(&path)
+        {
+            tracing::error!("Failed to open audio: {e:#}");
         }
     });
     button

@@ -16,7 +16,7 @@ use super::{header, layer_shell, theme, views};
 use crate::core::lock;
 use adw::prelude::*;
 use gtk4::gio::{self, ApplicationFlags};
-use gtk4::{glib, ApplicationWindow, Box as GtkBox, GestureDrag, Orientation, Overlay};
+use gtk4::{ApplicationWindow, Box as GtkBox, GestureDrag, Orientation, Overlay, glib};
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

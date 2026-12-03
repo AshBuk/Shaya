@@ -6,9 +6,9 @@
 
 //! Real requests to the providers: billed, ignored by default, see CONTRIBUTING.md.
 
-use super::{list_models, ChatOptions, LlmClient, WhisperClient};
+use super::{ChatOptions, LlmClient, WhisperClient, list_models};
 use crate::core::models::{
-    models_for_provider, stt_models_for_provider, DEFAULT_GROQ_STT_MODEL, DEFAULT_OPENAI_STT_MODEL,
+    DEFAULT_GROQ_STT_MODEL, DEFAULT_OPENAI_STT_MODEL, models_for_provider, stt_models_for_provider,
 };
 use crate::core::state::{
     AiProvider, ChatRoute, CompatibleConfig, ImageData, Message, ProviderConfig, Role, Settings,

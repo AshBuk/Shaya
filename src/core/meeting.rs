@@ -471,8 +471,7 @@ pub fn analyze_meeting(meeting_id: &str, route: &crate::core::state::ChatRoute) 
 
     let client = LlmClient::for_route(route);
 
-    let system_prompt =
-        "You are a meeting analyst. Analyze the following meeting transcript and provide:\n\
+    let system_prompt = "You are a meeting analyst. Analyze the following meeting transcript and provide:\n\
         1. **Summary** — brief overview of the meeting\n\
         2. **Key Decisions** — list of decisions made\n\
         3. **Action Items** — tasks assigned with responsible parties if mentioned\n\

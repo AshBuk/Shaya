@@ -14,4 +14,4 @@ pub mod vad;
 
 pub use capture::AudioRecorder;
 pub use listen::ListenRecorder;
-pub use vad::{analyze_audio_file, VadConfig};
+pub use vad::{VadConfig, analyze_audio_file};

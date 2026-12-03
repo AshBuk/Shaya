@@ -8,7 +8,7 @@
 
 use crate::core::state::Message;
 use crate::core::utils;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;

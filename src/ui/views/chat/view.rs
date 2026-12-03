@@ -21,8 +21,8 @@ use crate::ui::store::Store;
 use gtk4::gio;
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, glib, Align, ApplicationWindow, Box as GtkBox, Button, EventControllerKey, Image, Label,
-    MenuButton, Orientation, Overlay, PolicyType, ScrolledWindow, TextView, WrapMode,
+    Align, ApplicationWindow, Box as GtkBox, Button, EventControllerKey, Image, Label, MenuButton,
+    Orientation, Overlay, PolicyType, ScrolledWindow, TextView, WrapMode, gdk, glib,
 };
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};

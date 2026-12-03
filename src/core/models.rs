@@ -241,18 +241,22 @@ mod tests {
 
     #[test]
     fn vision_fallback_can_read_images() {
-        assert!(GROQ_MODELS
-            .iter()
-            .any(|m| m.id == DEFAULT_VISION_FALLBACK_MODEL && m.supports_vision));
+        assert!(
+            GROQ_MODELS
+                .iter()
+                .any(|m| m.id == DEFAULT_VISION_FALLBACK_MODEL && m.supports_vision)
+        );
     }
 
     #[test]
     fn default_image_models_read_images() {
         for provider in AiProvider::CLOUD {
             let id = default_vision_model(provider);
-            assert!(models_for_provider(provider)
-                .iter()
-                .any(|m| m.id == id && m.supports_vision));
+            assert!(
+                models_for_provider(provider)
+                    .iter()
+                    .any(|m| m.id == id && m.supports_vision)
+            );
         }
     }
 

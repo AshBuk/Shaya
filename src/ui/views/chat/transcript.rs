@@ -11,8 +11,8 @@ use crate::core::state::{ImageData, Message, Role, Session};
 use base64::Engine;
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, glib, Align, Box as GtkBox, Button, Label, Orientation, Picture, PolicyType,
-    ScrolledWindow, Stack, TextBuffer, TextTagTable, TextView, WrapMode,
+    Align, Box as GtkBox, Button, Label, Orientation, Picture, PolicyType, ScrolledWindow, Stack,
+    TextBuffer, TextTagTable, TextView, WrapMode, gdk, glib,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -48,10 +48,10 @@ impl Transcript {
             .build();
 
         // Selecting text in a long message must not make the view jump to its start.
-        if let Some(viewport) = scroll.child() {
-            if viewport.find_property("scroll-to-focus").is_some() {
-                viewport.set_property("scroll-to-focus", false);
-            }
+        if let Some(viewport) = scroll.child()
+            && viewport.find_property("scroll-to-focus").is_some()
+        {
+            viewport.set_property("scroll-to-focus", false);
         }
 
         let stack = Stack::new();

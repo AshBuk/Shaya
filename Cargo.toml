@@ -5,7 +5,7 @@ description = "Native AI assistant for Linux, built with Rust and GTK4."
 authors = ["Asher Buk"]
 license = "Apache-2.0"
 repository = "https://github.com/AshBuk/Shaya"
-edition = "2021"
+edition = "2024"
 rust-version = "1.89"
 keywords = ["linux", "rust", "ai", "assistant", "privacy", "wayland", "gtk4"]
 categories = ["gui", "accessibility"]
@@ -30,7 +30,7 @@ serde_json = "1"
 anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = "0.3"
-dirs = "5.0"
+dirs = "6"
 
 # HTTP client (AI/STT APIs) - blocking, wrapped in gio::spawn_blocking
 ureq = { version = "2.10", features = ["json"] }

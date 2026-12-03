@@ -11,8 +11,8 @@
 //! - Sway: Shaya WILL appear in screenshots (no layer filtering support)
 //! - Selection UI (slurp overlay): whether a screen share shows it depends on the compositor
 
-use anyhow::{anyhow, bail, Context, Result};
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;

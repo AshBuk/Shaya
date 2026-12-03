@@ -7,7 +7,7 @@
 //! Application stylesheet and color palette
 
 use crate::core::state::Settings;
-use gtk4::{gdk, CssProvider};
+use gtk4::{CssProvider, gdk};
 use std::cell::RefCell;
 
 const STYLE: &str = include_str!("style.css");

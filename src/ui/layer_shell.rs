@@ -193,7 +193,7 @@ pub fn fit(_window: &ApplicationWindow, _visible: Visible) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp, Visible};
+    use super::{Visible, clamp};
 
     const MONITOR: i32 = 1080;
     const WINDOW: i32 = 741;
