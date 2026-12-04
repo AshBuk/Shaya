@@ -397,7 +397,7 @@ impl Default for SystemPrompt {
     }
 }
 
-/// What is saved to `settings.json`. Conversations have their own files, see [`crate::core::history`].
+/// What is saved to `settings.json`. Conversations are in the database, see [`crate::core::history`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
@@ -426,8 +426,6 @@ pub struct Session {
     /// Changes whenever the open chat is replaced, so a request that finishes
     /// later can tell its result belongs to a chat that is gone.
     pub chat_generation: u64,
-    /// ID of a failed Save to History of the open chat, which a retry reuses
-    pub unsaved_conversation: Option<String>,
     /// Why saved settings or conversations could not be loaded, for the user
     pub load_errors: Vec<String>,
 }
@@ -437,7 +435,6 @@ impl Session {
     pub fn replace_chat(&mut self, messages: Vec<Message>) {
         self.current_messages = messages;
         self.chat_generation += 1;
-        self.unsaved_conversation = None;
     }
 }
 
@@ -851,17 +848,13 @@ mod tests {
     }
 
     #[test]
-    fn replacing_the_chat_changes_its_generation_and_forgets_a_failed_save() {
-        let mut session = Session {
-            unsaved_conversation: Some("1".to_string()),
-            ..Session::default()
-        };
+    fn replacing_the_chat_changes_its_generation() {
+        let mut session = Session::default();
         let before = session.chat_generation;
 
         session.replace_chat(Vec::new());
 
         assert_ne!(session.chat_generation, before);
-        assert_eq!(session.unsaved_conversation, None);
     }
 
     #[test]
