@@ -39,3 +39,6 @@ Thumbs.db
 # Keys
 *.pem
 *.key
+
+# Working documents, not published
+docs/internal/
