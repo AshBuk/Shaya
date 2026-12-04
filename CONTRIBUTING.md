@@ -4,7 +4,18 @@ Bug reports and pull requests are welcome. Before a larger change, open an issue
 
 ## Build
 
-Install Rust and the system libraries from the [README](README.md#install), then:
+Install [Rust](https://rustup.rs) 1.89 or newer and the system libraries:
+
+```bash
+# Fedora
+sudo dnf install gcc gtk4-devel libadwaita-devel gtk4-layer-shell-devel
+# Arch
+sudo pacman -S --needed base-devel gtk4 libadwaita gtk4-layer-shell
+# Debian 13+, Ubuntu 25.10+
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev
+```
+
+Then:
 
 ```bash
 git clone https://github.com/AshBuk/Shaya
@@ -13,7 +24,26 @@ cargo build --release
 ./dev run
 ```
 
+To install from source without a checkout, run `cargo install --locked --git https://github.com/AshBuk/Shaya`, and `cargo uninstall shaya` to remove it.
+
 `./dev docker` opens a menu that builds in a container, with no Rust or GTK headers on the host. Files it writes to `target/` belong to root, so pick either the container or a local build for one checkout.
+
+## System tools at runtime
+
+Audio capture needs `pw-record` (PipeWire) or, as a fallback, `parecord` (PulseAudio). Meeting recordings are encoded with `opusenc` from opus-tools or, as a fallback, `ffmpeg`.
+
+Screenshots use the tool of the desktop:
+
+| Desktop | Display | Area | Full screen |
+|---|---|---|---|
+| Hyprland, Sway | Wayland | `slurp` + `grim` | `grim` |
+| GNOME | Wayland | XDG Desktop Portal | XDG Desktop Portal |
+| KDE Plasma | Wayland | `spectacle -r` | `spectacle` |
+| GNOME | X11 | `gnome-screenshot -a` | `gnome-screenshot` |
+| KDE | X11 | `spectacle -r` | `spectacle` |
+| Other | X11 | `gnome-screenshot` or `spectacle` | `gnome-screenshot`, `scrot` or `spectacle` |
+
+On GNOME Wayland both buttons open the GNOME screenshot dialog through the portal, where the user picks the screen, a window or an area.
 
 ## Running and debugging
 
@@ -56,4 +86,4 @@ Include your distribution, compositor and the relevant part of `./dev logs`. Log
 
 ## More
 
-[ARCHITECTURE](docs/ARCHITECTURE.md) describes the project structure and state management. [DEVELOPMENT](docs/DEVELOPMENT.md) lists dependencies and the system tools Shaya calls at runtime.
+`./dev` runs the scripts in `scripts/`, listed in [scripts/README.md](scripts/README.md).

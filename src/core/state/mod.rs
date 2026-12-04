@@ -5,6 +5,11 @@
 // https://github.com/AshBuk/Shaya
 
 //! Application state with persistence
+//!
+//! `AppState` is what goes to `settings.json`: settings, prompts and cheatsheets.
+//! `Session` lives only while the app runs: the open chat, its generation and the
+//! load errors. `StateFile` refuses to write when an unreadable file could not be
+//! moved aside.
 
 use crate::core::models::{
     DEFAULT_ANTHROPIC_MODEL, DEFAULT_GROQ_MODEL, DEFAULT_GROQ_STT_MODEL, DEFAULT_OPENAI_MODEL,

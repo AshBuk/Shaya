@@ -93,7 +93,7 @@ sudo dnf copr enable ashbuk/shaya
 sudo dnf install shaya
 ```
 
-Audio and screenshots use system tools, listed in [DEVELOPMENT](docs/DEVELOPMENT.md#system-tools-at-runtime). To build from source, see [DEVELOPMENT](docs/DEVELOPMENT.md#build).
+Audio and screenshots use system tools, listed in [CONTRIBUTING](CONTRIBUTING.md#system-tools-at-runtime). To build from source, see [CONTRIBUTING](CONTRIBUTING.md#build).
 
 ## Recording Other People
 
@@ -101,9 +101,8 @@ Tell the participants before you record a meeting or capture system audio. Laws 
 
 ## Documentation
 
-- [CONTRIBUTING](CONTRIBUTING.md): local development, checks before a pull request
-- [ARCHITECTURE](docs/ARCHITECTURE.md): project structure, design decisions, state management
-- [DEVELOPMENT](docs/DEVELOPMENT.md): dependencies, build setup, scripts
+- [CONTRIBUTING](CONTRIBUTING.md): build, system tools, checks before a pull request
+- [Overlay Guide](docs/OVERLAY_GUIDE.md): compositor setup and screen sharing
 
 ## ✦ Apache-2.0 [LICENSE](LICENSE)
 

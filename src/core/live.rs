@@ -6,6 +6,10 @@
 
 //! Live Assistant: the transcript model and the scheduler that decides when to
 //! record, transcribe and answer.
+//!
+//! [`LiveScheduler`] takes events and returns actions. It reads no clock and no
+//! settings, so tests drive it directly. The controller in the chat view owns the
+//! recorder, the timers and the requests, and reports their results back as events.
 
 use crate::core::state::{Message, Role};
 use chrono::{DateTime, Utc};
