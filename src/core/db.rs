@@ -1,0 +1,471 @@
+// Copyright 2025 Asher Buk
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+// https://github.com/AshBuk/Shaya
+
+//! The SQLite database with all user text and its search index.
+//!
+//! Every process and every background task opens its own connection with [`open`];
+//! WAL lets them read in parallel, and SQLite orders the writes. A write goes
+//! through [`write`], which takes the write lock before the first read: a deferred
+//! transaction that reads and then writes fails at once when another connection
+//! committed in between, and the busy timeout does not help it.
+//!
+//! The `search` table is FTS5 with its own copy of the text, kept by triggers in
+//! the same transaction as the write. Its rowid is the source row ID shifted left
+//! by [`KIND_BITS`] with the [`Kind`] in the low bits, so a trigger finds the row
+//! of a changed source without a scan.
+
+use crate::core::utils;
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long a connection waits for another one's write lock
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const SCHEMA_VERSION: i32 = 1;
+
+/// The project every row belongs to until the user picks another
+pub const PERSONAL: i64 = 1;
+
+/// Low bits of a `search` rowid that hold the [`Kind`]
+pub const KIND_BITS: u32 = 3;
+
+const SCHEMA: &str = "
+CREATE TABLE project (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    mcp_access INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO project (id, name) VALUES (1, 'Personal');
+
+CREATE TABLE conversation (
+    id INTEGER PRIMARY KEY,
+    project INTEGER NOT NULL DEFAULT 1 REFERENCES project (id),
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE message (
+    id INTEGER PRIMARY KEY,
+    conversation INTEGER NOT NULL REFERENCES conversation (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+    body TEXT NOT NULL,
+    UNIQUE (conversation, position)
+) STRICT;
+
+CREATE VIRTUAL TABLE search USING fts5 (
+    body, kind UNINDEXED, project UNINDEXED,
+    tokenize = 'trigram remove_diacritics 1'
+);
+
+CREATE TRIGGER message_search_insert AFTER INSERT ON message BEGIN
+    INSERT INTO search (rowid, body, kind, project)
+    SELECT (new.id << 3) | 1, new.body, 1, project FROM conversation WHERE id = new.conversation;
+END;
+CREATE TRIGGER message_search_update AFTER UPDATE OF body ON message BEGIN
+    UPDATE search SET body = new.body WHERE rowid = (new.id << 3) | 1;
+END;
+CREATE TRIGGER message_search_delete AFTER DELETE ON message BEGIN
+    DELETE FROM search WHERE rowid = (old.id << 3) | 1;
+END;
+CREATE TRIGGER conversation_search_project AFTER UPDATE OF project ON conversation BEGIN
+    UPDATE search SET project = new.project
+    WHERE rowid IN (SELECT (id << 3) | 1 FROM message WHERE conversation = new.id);
+END;
+";
+
+/// What a search hit points to. The value is stored in the `search` rowid and
+/// `kind` column, so it never changes for an existing kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Message = 1,
+}
+
+impl Kind {
+    fn from_code(code: i64) -> Option<Self> {
+        match code {
+            1 => Some(Self::Message),
+            _ => None,
+        }
+    }
+}
+
+/// `shaya.db` in the user's data directory
+pub fn default_path() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("shaya")
+        .join("shaya.db")
+}
+
+/// Open the database, creating it and its directory private if missing, and
+/// bring the schema up to date.
+pub fn open(path: &Path) -> Result<Connection> {
+    if let Some(dir) = path.parent() {
+        utils::ensure_private_dir(dir)
+            .with_context(|| format!("Failed to create {}", dir.display()))?;
+    }
+    // SQLite creates the -wal and -shm files with the mode of this one.
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("Failed to create {}", path.display()))?;
+
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    ensure!(
+        mode.eq_ignore_ascii_case("wal"),
+        "{} cannot use WAL (journal mode {mode}). The database needs a local file system, not a network one.",
+        path.display()
+    );
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+/// Run `change` in a transaction that holds the write lock from its start.
+pub fn write<T>(
+    conn: &mut Connection,
+    change: impl FnOnce(&Transaction) -> Result<T>,
+) -> Result<T> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = change(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Create the schema on first open. Two processes may open a new database at
+/// once, so the version is read again under the write lock.
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0));
+    if version(conn)? == SCHEMA_VERSION {
+        return Ok(());
+    }
+    write(conn, |tx| {
+        match version(tx)? {
+            0 => {
+                tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            SCHEMA_VERSION => {}
+            v => bail!(
+                "The database has schema version {v}, this Shaya knows up to {SCHEMA_VERSION}. Update Shaya."
+            ),
+        }
+        Ok(())
+    })
+}
+
+/// One search result
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub kind: Kind,
+    /// Row ID in the table of `kind`
+    pub id: i64,
+    /// Text around the match, the matched parts between [`MARK`]s
+    pub snippet: String,
+}
+
+/// Opens and closes a matched part of a snippet. Control characters, so text
+/// that contains brackets or markup cannot be taken for a mark.
+pub const MARK: (&str, &str) = ("\u{2}", "\u{3}");
+
+/// Every project ID, for a search the user runs over all of them
+pub fn projects(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM project")?;
+    let ids = stmt.query_map([], |r| r.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The best `limit` hits for `query` in `projects`. Every word of the query must
+/// occur, in any order, as a substring of the text. A word shorter than three
+/// characters cannot use the trigram index and is matched by a scan.
+pub fn search(conn: &Connection, query: &str, projects: &[i64], limit: usize) -> Result<Vec<Hit>> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() || projects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (long, short): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| w.chars().count() >= 3);
+
+    let mut sql = String::from("SELECT rowid, kind, ");
+    let mut params: Vec<String> = Vec::new();
+    if long.is_empty() {
+        sql.push_str("substr(body, 1, 160) FROM search WHERE 1");
+    } else {
+        sql.push_str(&format!(
+            "snippet(search, 0, '{}', '{}', '…', 16) FROM search WHERE search MATCH ?",
+            MARK.0, MARK.1
+        ));
+        // Each word is one FTS5 string, so operators and quotes in it are plain text.
+        params.push(
+            long.iter()
+                .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    for word in &short {
+        sql.push_str(" AND body LIKE ? ESCAPE '\\'");
+        params.push(format!(
+            "%{}%",
+            word.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        ));
+    }
+    let placeholders = vec!["?"; projects.len()].join(", ");
+    sql.push_str(&format!(" AND project IN ({placeholders})"));
+    sql.push_str(if long.is_empty() {
+        " ORDER BY rowid DESC"
+    } else {
+        " ORDER BY rank"
+    });
+    sql.push_str(" LIMIT ?");
+
+    let mut values: Vec<rusqlite::types::Value> = params.into_iter().map(Into::into).collect();
+    values.extend(projects.iter().map(|&p| p.into()));
+    values.push((limit as i64).into());
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut hits = Vec::new();
+    for row in rows {
+        let (rowid, kind, snippet) = row?;
+        if let Some(kind) = Kind::from_code(kind) {
+            hits.push(Hit {
+                kind,
+                id: rowid >> KIND_BITS,
+                snippet,
+            });
+        }
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn db_in(dir: &tempfile::TempDir) -> (Connection, PathBuf) {
+        let path = dir.path().join("shaya").join("shaya.db");
+        (open(&path).unwrap(), path)
+    }
+
+    fn conversation(conn: &mut Connection, project: i64, bodies: &[&str]) -> (i64, Vec<i64>) {
+        write(conn, |tx| {
+            tx.execute(
+                "INSERT INTO conversation (project, title, created_at) VALUES (?1, 'chat', 0)",
+                [project],
+            )?;
+            let id = tx.last_insert_rowid();
+            let mut messages = Vec::new();
+            for (position, body) in bodies.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO message (conversation, position, role, body) VALUES (?1, ?2, 'user', ?3)",
+                    params![id, position as i64, body],
+                )?;
+                messages.push(tx.last_insert_rowid());
+            }
+            Ok((id, messages))
+        })
+        .unwrap()
+    }
+
+    fn found(conn: &Connection, query: &str) -> Vec<i64> {
+        search(conn, query, &[PERSONAL], 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_new_database_is_private_and_in_wal_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, path) = db_in(&dir);
+        conversation(&mut conn, PERSONAL, &["x"]);
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        for suffix in ["", "-wal", "-shm"] {
+            assert_eq!(
+                mode(Path::new(&format!("{}{suffix}", path.display()))),
+                0o600,
+                "{suffix}"
+            );
+        }
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+    }
+
+    #[test]
+    fn opening_again_keeps_the_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, path) = db_in(&dir);
+        let (_, messages) = conversation(&mut conn, PERSONAL, &["kept text"]);
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        assert_eq!(found(&conn, "kept"), messages);
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (conn, path) = db_in(&dir);
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(conn);
+
+        let error = open(&path).unwrap_err().to_string();
+        assert!(error.contains("Update Shaya"), "{error}");
+    }
+
+    #[test]
+    fn search_follows_insert_update_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let (chat, messages) =
+            conversation(&mut conn, PERSONAL, &["первое сообщение", "second message"]);
+        assert_eq!(found(&conn, "сообщ"), [messages[0]]);
+
+        conn.execute(
+            "UPDATE message SET body = 'исправлено' WHERE id = ?1",
+            [messages[0]],
+        )
+        .unwrap();
+        assert!(found(&conn, "сообщ").is_empty());
+        assert_eq!(found(&conn, "исправ"), [messages[0]]);
+
+        conn.execute("DELETE FROM conversation WHERE id = ?1", [chat])
+            .unwrap();
+        assert!(found(&conn, "исправ").is_empty());
+        assert!(found(&conn, "second").is_empty());
+        conn.execute(
+            "INSERT INTO search (search, rank) VALUES ('integrity-check', 0)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn hebrew_words_are_found_without_their_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let (_, messages) = conversation(&mut conn, PERSONAL, &["החלטנו לשמור במסד הנתונים"]);
+
+        assert_eq!(found(&conn, "נתונים"), messages);
+        assert_eq!(found(&conn, "מסד"), messages);
+    }
+
+    #[test]
+    fn every_word_must_match_and_short_words_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let (_, messages) = conversation(
+            &mut conn,
+            PERSONAL,
+            &["Go 1.24 release", "Go is fine", "a release"],
+        );
+
+        assert_eq!(found(&conn, "release go"), [messages[0]]);
+        assert_eq!(found(&conn, "go"), [messages[1], messages[0]]);
+        assert!(found(&conn, "zz").is_empty());
+    }
+
+    #[test]
+    fn query_syntax_is_plain_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let (_, messages) = conversation(
+            &mut conn,
+            PERSONAL,
+            &["say \"NOT OR\" here", "100% sure_thing"],
+        );
+
+        assert_eq!(found(&conn, "\"NOT OR\""), [messages[0]]);
+        assert_eq!(found(&conn, "NOT"), [messages[0]]);
+        assert_eq!(found(&conn, "0%"), [messages[1]]);
+        assert_eq!(found(&conn, "e_t"), [messages[1]]);
+        assert!(found(&conn, "*").is_empty());
+    }
+
+    #[test]
+    fn other_projects_are_not_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        conn.execute("INSERT INTO project (id, name) VALUES (2, 'Work')", [])
+            .unwrap();
+        let (work, work_messages) = conversation(&mut conn, 2, &["shared secret"]);
+        let (_, personal) = conversation(&mut conn, PERSONAL, &["shared note"]);
+
+        assert_eq!(found(&conn, "shared"), personal);
+        assert!(found(&conn, "secret").is_empty());
+
+        conn.execute(
+            "UPDATE conversation SET project = ?1 WHERE id = ?2",
+            [PERSONAL, work],
+        )
+        .unwrap();
+        assert_eq!(found(&conn, "secret"), work_messages);
+    }
+
+    #[test]
+    fn a_snippet_marks_the_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        conversation(&mut conn, PERSONAL, &["we chose SQLite for storage"]);
+
+        let hit = &search(&conn, "sqlite", &[PERSONAL], 10).unwrap()[0];
+        assert_eq!(hit.kind, Kind::Message);
+        let marked = format!("{}SQLite{}", MARK.0, MARK.1);
+        assert!(hit.snippet.contains(&marked), "{:?}", hit.snippet);
+    }
+
+    #[test]
+    fn two_connections_write_without_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, path) = db_in(&dir);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let mut conn = open(&path).unwrap();
+                    for _ in 0..25 {
+                        conversation(&mut conn, PERSONAL, &["parallel"]);
+                    }
+                });
+            }
+        });
+        let conn = open(&path).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM message", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 100);
+        assert_eq!(
+            search(&conn, "parallel", &[PERSONAL], 1000).unwrap().len(),
+            100
+        );
+    }
+}
