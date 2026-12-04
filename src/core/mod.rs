@@ -15,5 +15,6 @@ pub mod live;
 pub mod lock;
 pub mod meeting;
 pub mod models;
+pub mod notes;
 pub mod state;
 pub mod utils;

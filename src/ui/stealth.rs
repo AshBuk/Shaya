@@ -215,10 +215,10 @@ fn build_view_stack(store: &Store) -> (adw::ViewStack, views::chat::ChatSharedSt
         "accessories-text-editor-symbolic",
     );
 
-    let cheatsheets = views::cheatsheets::build(store.clone());
+    let notes = views::notes::build(store.clone());
     add(
-        cheatsheets.upcast_ref(),
-        "cheatsheets",
+        notes.upcast_ref(),
+        "notes",
         "Notes",
         "text-x-generic-symbolic",
     );

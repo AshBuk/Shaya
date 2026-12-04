@@ -7,8 +7,8 @@
 //! UI Views for the unified stealth window
 
 pub mod chat;
-pub mod cheatsheets;
 pub mod history;
 pub mod meetings;
+pub mod notes;
 pub mod prompts;
 pub mod settings;

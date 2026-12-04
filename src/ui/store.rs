@@ -7,9 +7,11 @@
 //! The app state the views share, and when it is saved
 
 use crate::core::db;
-use crate::core::history::{Conversation, Found, History};
+use crate::core::history::{self, Conversation, Found};
+use crate::core::notes::{self, Note};
 use crate::core::state::{AppState, Loaded, Message, Session, StateFile};
 use gtk4::glib;
+use rusqlite::Connection;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,7 +22,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Owns the state and writes it to disk. Every change goes through [`Store::update`],
 /// which schedules the save, so no view decides when to save.
-/// Conversations live in the database and are written at once by their own methods.
+/// Conversations and notes live in the database and are written at once by their own methods.
 ///
 /// A borrow from [`Store::state`] must end before `update`, or `update` panics.
 #[derive(Clone)]
@@ -29,8 +31,8 @@ pub struct Store(Rc<Inner>);
 struct Inner {
     state: RefCell<AppState>,
     session: RefCell<Session>,
-    /// `Err` holds why the database could not be opened.
-    history: RefCell<Result<History, String>>,
+    /// The main thread's connection. `Err` holds why the database could not be opened.
+    db: RefCell<Result<Connection, String>>,
     file: StateFile,
     /// A change not written yet
     dirty: Cell<bool>,
@@ -44,18 +46,18 @@ impl Store {
 
     fn open(settings: PathBuf, database: &Path) -> Self {
         let Loaded { file, state, error } = StateFile::load(settings);
-        let history = History::open(database).map_err(|e| {
+        let db = db::open(database).map_err(|e| {
             tracing::error!("Failed to open the database: {e:#}");
-            format!("Saved conversations are unavailable: {e:#}")
+            format!("Saved conversations and notes are unavailable: {e:#}")
         });
-        let history_error = history.as_ref().err().cloned();
+        let db_error = db.as_ref().err().cloned();
         Self(Rc::new(Inner {
             state: RefCell::new(state),
             session: RefCell::new(Session {
-                load_errors: error.into_iter().chain(history_error).collect(),
+                load_errors: error.into_iter().chain(db_error).collect(),
                 ..Session::default()
             }),
-            history: RefCell::new(history),
+            db: RefCell::new(db),
             file,
             dirty: Cell::new(false),
             timer: Cell::new(None),
@@ -110,35 +112,52 @@ impl Store {
 
     /// Saved conversations, oldest first
     pub fn history(&self) -> anyhow::Result<Vec<Conversation>> {
-        self.with_history(|h| h.conversations())
+        self.with_db(|c| history::conversations(c))
     }
 
     /// Saved messages that match `query`, best first
     pub fn search_history(&self, query: &str, limit: usize) -> anyhow::Result<Vec<Found>> {
-        self.with_history(|h| h.search(query, limit))
+        self.with_db(|c| history::search(c, query, limit))
     }
 
     /// The messages of a saved conversation, `None` for an unknown ID
     pub fn conversation_messages(&self, id: i64) -> anyhow::Result<Option<Vec<Message>>> {
-        self.with_history(|h| h.messages(id))
+        self.with_db(|c| history::messages(c, id))
     }
 
     /// Save the open chat as a new conversation. A failed save writes nothing,
     /// so a retry cannot make it appear twice.
     pub fn save_conversation(&self, title: &str, messages: &[Message]) -> anyhow::Result<()> {
-        self.with_history(|h| h.add(title, messages)).map(drop)
+        self.with_db(|c| history::add(c, title, messages)).map(drop)
     }
 
     pub fn delete_conversation(&self, id: i64) -> anyhow::Result<()> {
-        self.with_history(|h| h.delete(id))
+        self.with_db(|c| history::delete(c, id))
     }
 
-    fn with_history<R>(
+    /// Notes, oldest first
+    pub fn notes(&self) -> anyhow::Result<Vec<Note>> {
+        self.with_db(|c| notes::list(c))
+    }
+
+    pub fn add_note(&self, title: &str, body: &str) -> anyhow::Result<i64> {
+        self.with_db(|c| notes::add(c, title, body))
+    }
+
+    pub fn update_note(&self, id: i64, title: &str, body: &str) -> anyhow::Result<()> {
+        self.with_db(|c| notes::update(c, id, title, body))
+    }
+
+    pub fn delete_note(&self, id: i64) -> anyhow::Result<()> {
+        self.with_db(|c| notes::delete(c, id))
+    }
+
+    fn with_db<R>(
         &self,
-        f: impl FnOnce(&mut History) -> anyhow::Result<R>,
+        f: impl FnOnce(&mut Connection) -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
-        match &mut *self.0.history.borrow_mut() {
-            Ok(history) => f(history),
+        match &mut *self.0.db.borrow_mut() {
+            Ok(conn) => f(conn),
             Err(e) => anyhow::bail!("{e}"),
         }
     }

@@ -6,7 +6,7 @@
 
 //! Application state with persistence
 //!
-//! `AppState` is what goes to `settings.json`: settings, prompts and cheatsheets.
+//! `AppState` is what goes to `settings.json`: settings and prompts.
 //! `Session` lives only while the app runs: the open chat, its generation and the
 //! load errors. `StateFile` refuses to write when an unreadable file could not be
 //! moved aside.
@@ -379,14 +379,6 @@ pub struct SystemPrompt {
     pub content: String,
 }
 
-/// Cheatsheet note (markdown-rendered)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Cheatsheet {
-    pub id: String,
-    pub name: String,
-    pub content: String,
-}
-
 impl Default for SystemPrompt {
     fn default() -> Self {
         Self {
@@ -405,7 +397,6 @@ pub struct AppState {
     pub prompts: Vec<SystemPrompt>,
     /// Active prompt IDs (multiple prompts combined for AI)
     pub active_prompt_ids: Vec<String>,
-    pub cheatsheets: Vec<Cheatsheet>,
 }
 
 impl Default for AppState {
@@ -414,7 +405,6 @@ impl Default for AppState {
             settings: Settings::default(),
             prompts: vec![SystemPrompt::default()],
             active_prompt_ids: vec!["default".to_string()],
-            cheatsheets: Vec::new(),
         }
     }
 }
@@ -576,24 +566,6 @@ impl AppState {
             return true;
         }
         false
-    }
-
-    /// Add new cheatsheet, returns its ID
-    pub fn add_cheatsheet(&mut self, name: String, content: String) -> String {
-        let id = utils::unique_id(format!("cheat-{}", Utc::now().timestamp_millis()), |id| {
-            self.cheatsheets.iter().any(|c| c.id == id)
-        });
-        self.cheatsheets.push(Cheatsheet {
-            id: id.clone(),
-            name,
-            content,
-        });
-        id
-    }
-
-    /// Remove cheatsheet by ID
-    pub fn remove_cheatsheet(&mut self, id: &str) {
-        self.cheatsheets.retain(|c| c.id != id);
     }
 }
 

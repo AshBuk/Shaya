@@ -79,6 +79,27 @@ CREATE TRIGGER conversation_search_project AFTER UPDATE OF project ON conversati
     UPDATE search SET project = new.project
     WHERE rowid IN (SELECT (id << 3) | 1 FROM message WHERE conversation = new.id);
 END;
+
+CREATE TABLE note (
+    id INTEGER PRIMARY KEY,
+    project INTEGER NOT NULL DEFAULT 1 REFERENCES project (id),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TRIGGER note_search_insert AFTER INSERT ON note BEGIN
+    INSERT INTO search (rowid, body, kind, project)
+    VALUES ((new.id << 3) | 2, new.title || char(10) || new.body, 2, new.project);
+END;
+CREATE TRIGGER note_search_update AFTER UPDATE OF title, body, project ON note BEGIN
+    UPDATE search SET body = new.title || char(10) || new.body, project = new.project
+    WHERE rowid = (new.id << 3) | 2;
+END;
+CREATE TRIGGER note_search_delete AFTER DELETE ON note BEGIN
+    DELETE FROM search WHERE rowid = (old.id << 3) | 2;
+END;
 ";
 
 /// What a search hit points to. The value is stored in the `search` rowid and
@@ -86,12 +107,15 @@ END;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Message = 1,
+    /// Its title and body
+    Note = 2,
 }
 
 impl Kind {
     fn from_code(code: i64) -> Option<Self> {
         match code {
             1 => Some(Self::Message),
+            2 => Some(Self::Note),
             _ => None,
         }
     }
