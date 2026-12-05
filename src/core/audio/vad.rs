@@ -6,8 +6,7 @@
 
 //! Voice Activity Detection
 //!
-//! Post-recording analysis: detect if audio contains speech,
-//! filter silence, avoid transcribing empty recordings.
+//! Checks a finished recording for speech, so a silent one is not transcribed.
 
 use std::path::Path;
 
