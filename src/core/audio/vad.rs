@@ -6,38 +6,26 @@
 
 //! Voice Activity Detection
 //!
-//! Post-recording analysis: detect if audio contains speech,
-//! filter silence, avoid transcribing empty recordings.
+//! Checks a finished recording for speech, so a silent one is not transcribed.
 
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Voice Activity Detection configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct VadConfig {
-    pub enabled: bool,
     pub hop_size: usize,
     pub sensitivity_rms: f32,
     pub peak_threshold: f32,
-    pub silence_chunks: usize,
     pub min_speech_chunks: usize,
-    pub pre_speech_chunks: usize,
-    pub noise_gate_threshold: f32,
-    pub max_recording_duration_secs: u64,
 }
 
 impl Default for VadConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             hop_size: 1024,
             sensitivity_rms: 0.012,
             peak_threshold: 0.035,
-            silence_chunks: 45,
             min_speech_chunks: 7,
-            pre_speech_chunks: 12,
-            noise_gate_threshold: 0.003,
-            max_recording_duration_secs: 180,
         }
     }
 }

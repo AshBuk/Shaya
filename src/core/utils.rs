@@ -13,6 +13,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Check if a system command is available on PATH
 pub fn command_exists(cmd: &str) -> bool {
@@ -122,9 +124,68 @@ pub fn spawn_recorder(cmd: &str, args: &[String]) -> io::Result<Child> {
     command.spawn()
 }
 
+/// How long a recorder gets to finish its file after SIGTERM before it is killed
+const RECORDER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Stop a recorder started by [`spawn_recorder`]. SIGTERM lets it finalize the WAV
+/// header; one still running after [`RECORDER_STOP_TIMEOUT`] is killed, so a stuck
+/// recorder cannot hold the GTK thread.
+pub fn stop_recorder(mut process: Child) {
+    // Signal only a child that was not reaped yet: its PID can already belong to
+    // another process.
+    if !matches!(process.try_wait(), Ok(None)) {
+        return;
+    }
+    // SAFETY: kill only sends a signal.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::kill(process.id() as i32, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + RECORDER_STOP_TIMEOUT;
+    while Instant::now() < deadline {
+        if !matches!(process.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    tracing::warn!("Recorder {} ignored SIGTERM, killing it", process.id());
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_recorder_kills_a_recorder_that_ignores_sigterm() {
+        let args = ["-c".to_string(), "trap '' TERM; exec sleep 30".to_string()];
+        let process = spawn_recorder("sh", &args).unwrap();
+        // SIGTERM sent before the trap is set would end the shell.
+        let status = format!("/proc/{}/status", process.id());
+        let ignores_sigterm = || {
+            fs::read_to_string(&status)
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("SigIgn:").map(str::to_owned))
+                })
+                .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+                .is_some_and(|mask| mask & 1 << (libc::SIGTERM - 1) != 0)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ignores_sigterm() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let started = Instant::now();
+        stop_recorder(process);
+
+        let elapsed = started.elapsed();
+        assert!(elapsed >= RECORDER_STOP_TIMEOUT);
+        assert!(elapsed < RECORDER_STOP_TIMEOUT + Duration::from_secs(1));
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
