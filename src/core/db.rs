@@ -34,7 +34,7 @@ const SCHEMA_VERSION: i32 = 1;
 pub const PERSONAL: i64 = 1;
 
 /// Low bits of a `search` rowid that hold the [`Kind`]
-pub const KIND_BITS: u32 = 3;
+const KIND_BITS: u32 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE project (
@@ -100,6 +100,59 @@ END;
 CREATE TRIGGER note_search_delete AFTER DELETE ON note BEGIN
     DELETE FROM search WHERE rowid = (old.id << 3) | 2;
 END;
+
+CREATE TABLE meeting (
+    id INTEGER PRIMARY KEY,
+    project INTEGER NOT NULL DEFAULT 1 REFERENCES project (id),
+    dir TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    duration_secs INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN
+        ('recording', 'converting', 'completed', 'transcribing', 'transcribed', 'analyzed')),
+    has_mic INTEGER NOT NULL,
+    last_error TEXT,
+    analysis TEXT
+) STRICT;
+
+CREATE TABLE segment (
+    id INTEGER PRIMARY KEY,
+    meeting INTEGER NOT NULL REFERENCES meeting (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    start_secs REAL NOT NULL,
+    source TEXT CHECK (source IN ('system', 'mic')),
+    body TEXT NOT NULL,
+    UNIQUE (meeting, position)
+) STRICT;
+
+CREATE TRIGGER segment_search_insert AFTER INSERT ON segment BEGIN
+    INSERT INTO search (rowid, body, kind, project)
+    SELECT (new.id << 3) | 3, new.body, 3, project FROM meeting WHERE id = new.meeting;
+END;
+CREATE TRIGGER segment_search_update AFTER UPDATE OF body ON segment BEGIN
+    UPDATE search SET body = new.body WHERE rowid = (new.id << 3) | 3;
+END;
+CREATE TRIGGER segment_search_delete AFTER DELETE ON segment BEGIN
+    DELETE FROM search WHERE rowid = (old.id << 3) | 3;
+END;
+
+CREATE TRIGGER meeting_search_insert AFTER INSERT ON meeting WHEN new.analysis IS NOT NULL BEGIN
+    INSERT INTO search (rowid, body, kind, project)
+    VALUES ((new.id << 3) | 4, new.analysis, 4, new.project);
+END;
+CREATE TRIGGER meeting_search_analysis AFTER UPDATE OF analysis ON meeting BEGIN
+    DELETE FROM search WHERE rowid = (new.id << 3) | 4;
+    INSERT INTO search (rowid, body, kind, project)
+    SELECT (new.id << 3) | 4, new.analysis, 4, new.project WHERE new.analysis IS NOT NULL;
+END;
+CREATE TRIGGER meeting_search_project AFTER UPDATE OF project ON meeting BEGIN
+    UPDATE search SET project = new.project
+    WHERE rowid = (new.id << 3) | 4
+       OR rowid IN (SELECT (id << 3) | 3 FROM segment WHERE meeting = new.id);
+END;
+CREATE TRIGGER meeting_search_delete AFTER DELETE ON meeting BEGIN
+    DELETE FROM search WHERE rowid = (old.id << 3) | 4;
+END;
 ";
 
 /// What a search hit points to. The value is stored in the `search` rowid and
@@ -109,6 +162,10 @@ pub enum Kind {
     Message = 1,
     /// Its title and body
     Note = 2,
+    /// A line of a meeting transcript
+    Segment = 3,
+    /// The analysis of a meeting, by the meeting ID
+    Analysis = 4,
 }
 
 impl Kind {
@@ -116,6 +173,8 @@ impl Kind {
         match code {
             1 => Some(Self::Message),
             2 => Some(Self::Note),
+            3 => Some(Self::Segment),
+            4 => Some(Self::Analysis),
             _ => None,
         }
     }

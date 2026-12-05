@@ -6,8 +6,9 @@
 
 //! Meetings View - Record, transcribe, and analyze meetings
 
-use crate::core::audio::meet_recorder::{MeetingRecorder, convert_meeting_to_opus};
-use crate::core::meeting::{self, Meeting, MeetingManager, MeetingStatus};
+use crate::core::audio::meet_recorder::{MeetingRecorder, convert_to_opus};
+use crate::core::db;
+use crate::core::meeting::{self, Meeting, MeetingStatus};
 use crate::ui::store::Store;
 use adw::prelude::*;
 use anyhow::Context;
@@ -39,25 +40,25 @@ impl Operation {
     }
 }
 
-/// Operations in progress by meeting ID. Rows are rebuilt from files on every
+/// Operations in progress by meeting ID. Rows are rebuilt from the database on every
 /// refresh, so this outlives them and decides what their buttons offer.
 #[derive(Clone, Default)]
-struct Operations(Rc<RefCell<HashMap<String, Operation>>>);
+struct Operations(Rc<RefCell<HashMap<i64, Operation>>>);
 
 impl Operations {
-    fn running(&self, meeting_id: &str) -> Option<Operation> {
-        self.0.borrow().get(meeting_id).copied()
+    fn running(&self, meeting_id: i64) -> Option<Operation> {
+        self.0.borrow().get(&meeting_id).copied()
     }
 
     /// Claim the meeting for `operation`, or `None` while another one runs on it.
-    fn start(&self, meeting_id: &str, operation: Operation) -> Option<Running> {
-        match self.0.borrow_mut().entry(meeting_id.to_string()) {
+    fn start(&self, meeting_id: i64, operation: Operation) -> Option<Running> {
+        match self.0.borrow_mut().entry(meeting_id) {
             Entry::Occupied(_) => return None,
             Entry::Vacant(slot) => slot.insert(operation),
         };
         Some(Running {
             operations: self.clone(),
-            meeting_id: meeting_id.to_string(),
+            meeting_id,
             operation,
         })
     }
@@ -66,7 +67,7 @@ impl Operations {
 /// A claimed meeting, released on drop.
 struct Running {
     operations: Operations,
-    meeting_id: String,
+    meeting_id: i64,
     operation: Operation,
 }
 
@@ -91,7 +92,10 @@ pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
     let vbox = GtkBox::new(Orientation::Vertical, 0);
     vbox.set_vexpand(true);
 
-    MeetingManager::prepare_storage();
+    meeting::protect_storage();
+    if let Err(e) = store.with_db(meeting::recover) {
+        tracing::warn!("Failed to recover meetings: {e:#}");
+    }
 
     let recorder: Rc<RefCell<Option<MeetingRecorder>>> = Rc::new(RefCell::new(None));
     let list = MeetingList {
@@ -181,7 +185,10 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
 
         if is_recording {
             // Stop recording
-            let stopped = recorder_c.borrow_mut().take().map(|mut r| r.stop());
+            let stopped = recorder_c
+                .borrow_mut()
+                .take()
+                .map(|mut r| list_c.store.with_db(|c| r.stop(c)));
 
             // Stop timer
             if let Some(id) = timer_id_c.borrow_mut().take() {
@@ -198,7 +205,7 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
                     let saved = format!(
                         "{} ({})",
                         m.title,
-                        MeetingManager::format_duration(m.duration_secs)
+                        meeting::format_duration(m.duration_secs)
                     );
                     status_c.set_text(&match &m.last_error {
                         Some(problem) => format!("⚠️ Saved with problems: {saved}: {problem}"),
@@ -207,25 +214,23 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
 
                     // Create OPUS copies in background, the WAVs stay for transcription.
                     // Set Converting status to block Transcribe button during conversion
-                    MeetingManager::update(&m.id, |meta| meta.status = MeetingStatus::Converting);
+                    list_c.update(m.id, |meta| meta.status = MeetingStatus::Converting);
 
-                    let meeting_id = m.id.clone();
+                    let (id, dir, database) = (m.id, m.audio_dir(), list_c.store.database());
                     let list_cc = list_c.clone();
                     glib::spawn_future_local(async move {
-                        let id = meeting_id.clone();
                         let task = gio::spawn_blocking(move || {
-                            let converted = convert_meeting_to_opus(&id);
+                            convert_to_opus(&dir);
                             // Without a converter the WAVs stay, and the meeting is complete anyway.
-                            MeetingManager::update(&id, |m| {
-                                if converted {
-                                    m.audio_format = "opus".to_string();
-                                }
+                            meeting::update(&mut db::open(&database)?, id, |m| {
                                 m.status = MeetingStatus::Completed;
-                            });
+                            })
                         })
                         .await;
-                        if task.is_err() {
-                            tracing::error!("Conversion task failed for {meeting_id}");
+                        match task {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => tracing::error!("Failed to complete meeting {id}: {e:#}"),
+                            Err(_) => tracing::error!("Conversion task failed for meeting {id}"),
                         }
                         list_cc.rebuild();
                     });
@@ -238,7 +243,10 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
         } else {
             // Start recording
             let record_mic = mic_c.is_active();
-            match MeetingRecorder::start(record_mic) {
+            match list_c
+                .store
+                .with_db(|c| MeetingRecorder::start(c, record_mic))
+            {
                 Ok(rec) => {
                     *recorder_c.borrow_mut() = Some(rec);
                     btn.set_label("Stop Recording");
@@ -257,7 +265,7 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
                                 .borrow_mut()
                                 .as_mut()
                                 .map_or((0, false), |r| (r.elapsed_secs(), r.capture_failed()));
-                            let duration = MeetingManager::format_duration(elapsed);
+                            let duration = meeting::format_duration(elapsed);
                             status_cc.set_text(&if failed {
                                 format!("⚠️ System audio capture stopped: {duration}")
                             } else {
@@ -283,7 +291,15 @@ impl MeetingList {
         self.notice.set_visible(true);
     }
 
-    /// Rebuild the rows from the files and the running operations.
+    /// Change a meeting on the main thread. A failure is logged; the list shows
+    /// the meeting as it is.
+    fn update(&self, id: i64, change: impl FnOnce(&mut Meeting)) {
+        if let Err(e) = self.store.with_db(|c| meeting::update(c, id, change)) {
+            tracing::error!("Failed to update meeting {id}: {e:#}");
+        }
+    }
+
+    /// Rebuild the rows from the database and the running operations.
     fn rebuild(&self) {
         self.notice.set_visible(false);
         let container = &self.container;
@@ -291,7 +307,13 @@ impl MeetingList {
             container.remove(&child);
         }
 
-        let meetings = MeetingManager::list();
+        let meetings = self
+            .store
+            .with_db(|c| meeting::list(c))
+            .unwrap_or_else(|e| {
+                self.show_notice(&format!("Meetings are unavailable: {e:#}"));
+                Vec::new()
+            });
         let content: gtk4::Widget = if meetings.is_empty() {
             let status = adw::StatusPage::new();
             status.set_icon_name(Some("media-record-symbolic"));
@@ -345,7 +367,7 @@ impl MeetingList {
             "{} {} • {}{} • {}{}",
             status_icon,
             meeting.status,
-            MeetingManager::format_duration(meeting.duration_secs),
+            meeting::format_duration(meeting.duration_secs),
             mic_text,
             meeting.started_at_display(),
             problem
@@ -359,22 +381,22 @@ impl MeetingList {
     fn actions(&self, meeting: &Meeting) -> GtkBox {
         let actions = GtkBox::new(Orientation::Horizontal, 4);
         actions.set_valign(gtk4::Align::Center);
-        let running = self.operations.running(&meeting.id);
+        let running = self.operations.running(meeting.id);
 
         if meeting.status != MeetingStatus::Recording {
-            actions.append(&play_button(&meeting.id));
+            actions.append(&play_button(meeting.audio_dir()));
         }
         match meeting.status {
             MeetingStatus::Completed => {
                 let button = operation_button("document-edit-symbolic", "Transcribe", running);
-                let (list, id) = (self.clone(), meeting.id.clone());
-                button.connect_clicked(move |_| list.transcribe(&id));
+                let (list, id) = (self.clone(), meeting.id);
+                button.connect_clicked(move |_| list.transcribe(id));
                 actions.append(&button);
             }
             MeetingStatus::Transcribed => {
                 let button = operation_button("starred-symbolic", "Analyze with AI", running);
-                let (list, id) = (self.clone(), meeting.id.clone());
-                button.connect_clicked(move |_| list.analyze(&id));
+                let (list, id) = (self.clone(), meeting.id);
+                button.connect_clicked(move |_| list.analyze(id));
                 actions.append(&button);
             }
             _ => {}
@@ -383,7 +405,7 @@ impl MeetingList {
             meeting.status,
             MeetingStatus::Transcribed | MeetingStatus::Analyzed
         ) {
-            actions.append(&view_button(meeting));
+            actions.append(&self.view_button(meeting));
         }
 
         // Recording, conversion and running operations still write to the meeting directory.
@@ -397,14 +419,14 @@ impl MeetingList {
             button.set_tooltip_text(Some("Delete meeting"));
             button.add_css_class("flat");
             button.set_valign(gtk4::Align::Center);
-            let (list, id) = (self.clone(), meeting.id.clone());
-            button.connect_clicked(move |button| list.confirm_delete(button, &id));
+            let (list, id) = (self.clone(), meeting.id);
+            button.connect_clicked(move |button| list.confirm_delete(button, id));
             actions.append(&button);
         }
         actions
     }
 
-    fn transcribe(&self, meeting_id: &str) {
+    fn transcribe(&self, meeting_id: i64) {
         let (provider, key, model) = {
             let settings = &self.store.state().settings;
             let stt = settings.active_stt();
@@ -421,17 +443,25 @@ impl MeetingList {
             return;
         };
 
-        MeetingManager::update(meeting_id, |m| {
+        self.update(meeting_id, |m| {
             m.status = MeetingStatus::Transcribing;
             m.last_error = None;
         });
-        let (id, failed_id) = (meeting_id.to_string(), meeting_id.to_string());
+        let (database, list) = (self.store.database(), self.clone());
         self.run(
             running,
-            move || meeting::transcribe_meeting(&id, provider, &key, &model),
+            move || {
+                meeting::transcribe(
+                    &mut db::open(&database)?,
+                    meeting_id,
+                    provider,
+                    &key,
+                    &model,
+                )
+            },
             move |failure| {
                 if let Some(failure) = failure {
-                    MeetingManager::update(&failed_id, |m| {
+                    list.update(meeting_id, |m| {
                         m.status = MeetingStatus::Completed;
                         m.last_error = Some(failure);
                     });
@@ -440,7 +470,7 @@ impl MeetingList {
         );
     }
 
-    fn analyze(&self, meeting_id: &str) {
+    fn analyze(&self, meeting_id: i64) {
         let route = self.store.state().settings.chat_route(false);
         if let Some(missing) = route.missing() {
             return self.show_notice(missing);
@@ -449,11 +479,11 @@ impl MeetingList {
             return;
         };
 
-        let (id, done_id) = (meeting_id.to_string(), meeting_id.to_string());
+        let (database, list) = (self.store.database(), self.clone());
         self.run(
             running,
-            move || meeting::analyze_meeting(&id, &route),
-            move |failure| MeetingManager::update(&done_id, |m| m.last_error = failure),
+            move || meeting::analyze(&mut db::open(&database)?, meeting_id, &route),
+            move |failure| list.update(meeting_id, |m| m.last_error = failure),
         );
     }
 
@@ -486,7 +516,7 @@ impl MeetingList {
         self.rebuild();
     }
 
-    fn confirm_delete(&self, button: &Button, meeting_id: &str) {
+    fn confirm_delete(&self, button: &Button, meeting_id: i64) {
         let dialog = adw::MessageDialog::new(
             button
                 .root()
@@ -500,11 +530,11 @@ impl MeetingList {
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
 
-        let (list, id) = (self.clone(), meeting_id.to_string());
+        let list = self.clone();
         dialog.connect_response(None, move |dialog, response| {
             if response == "delete" {
-                if let Err(e) = MeetingManager::delete(&id) {
-                    tracing::error!("Failed to delete meeting: {e}");
+                if let Err(e) = list.store.with_db(|c| meeting::delete(c, meeting_id)) {
+                    tracing::error!("Failed to delete meeting: {e:#}");
                 }
                 list.rebuild();
             }
@@ -512,45 +542,45 @@ impl MeetingList {
         });
         dialog.present();
     }
+
+    /// Shows the transcript, with the analysis above it once there is one.
+    fn view_button(&self, meeting: &Meeting) -> Button {
+        let button = Button::from_icon_name("document-open-symbolic");
+        button.set_tooltip_text(Some("View transcript"));
+        button.add_css_class("flat");
+        button.set_valign(gtk4::Align::Center);
+
+        let (store, id, title) = (self.store.clone(), meeting.id, meeting.title.clone());
+        button.connect_clicked(move |button| {
+            let window = button
+                .root()
+                .and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let text =
+                store.with_db(|c| Ok((meeting::transcript(c, id)?, meeting::analysis(c, id)?)));
+            let content = match text {
+                Ok((transcript, Some(analysis))) => format!(
+                    "=== AI Analysis ===\n\n{analysis}\n\n=== Transcript ===\n\n{transcript}"
+                ),
+                Ok((transcript, None)) => transcript,
+                Err(e) => format!("Failed to read the meeting: {e:#}"),
+            };
+            show_transcript_dialog(window.as_ref(), &title, &content);
+        });
+        button
+    }
 }
 
-fn play_button(meeting_id: &str) -> Button {
+fn play_button(audio_dir: std::path::PathBuf) -> Button {
     let button = Button::from_icon_name("media-playback-start-symbolic");
     button.set_tooltip_text(Some("Play recording"));
     button.add_css_class("flat");
     button.set_valign(gtk4::Align::Center);
-    let id = meeting_id.to_string();
     button.connect_clicked(move |_| {
-        if let Some(path) = MeetingManager::find_playback_file(&id)
+        if let Some(path) = meeting::find_playback_file(&audio_dir)
             && let Err(e) = open_with_system(&path)
         {
             tracing::error!("Failed to open audio: {e:#}");
         }
-    });
-    button
-}
-
-/// Shows the transcript, with the analysis above it once there is one.
-fn view_button(meeting: &Meeting) -> Button {
-    let button = Button::from_icon_name("document-open-symbolic");
-    button.set_tooltip_text(Some("View transcript"));
-    button.add_css_class("flat");
-    button.set_valign(gtk4::Align::Center);
-
-    let (id, title) = (meeting.id.clone(), meeting.title.clone());
-    let has_analysis = meeting.status == MeetingStatus::Analyzed;
-    button.connect_clicked(move |button| {
-        let window = button
-            .root()
-            .and_then(|r| r.downcast::<gtk4::Window>().ok());
-        let transcript = MeetingManager::get_transcript(&id).unwrap_or_default();
-        let content = if has_analysis {
-            let analysis = MeetingManager::get_analysis(&id).unwrap_or_default();
-            format!("=== AI Analysis ===\n\n{analysis}\n\n=== Transcript ===\n\n{transcript}")
-        } else {
-            transcript
-        };
-        show_transcript_dialog(window.as_ref(), &title, &content);
     });
     button
 }
@@ -632,18 +662,15 @@ mod tests {
     fn a_meeting_runs_one_operation_at_a_time() {
         let operations = Operations::default();
 
-        let running = operations.start("m1", Operation::Analysis);
+        let running = operations.start(1, Operation::Analysis);
         assert!(running.is_some());
-        assert!(operations.start("m1", Operation::Analysis).is_none());
-        assert!(operations.start("m1", Operation::Transcription).is_none());
-        assert!(operations.start("m2", Operation::Analysis).is_some());
-        assert!(matches!(
-            operations.running("m1"),
-            Some(Operation::Analysis)
-        ));
+        assert!(operations.start(1, Operation::Analysis).is_none());
+        assert!(operations.start(1, Operation::Transcription).is_none());
+        assert!(operations.start(2, Operation::Analysis).is_some());
+        assert!(matches!(operations.running(1), Some(Operation::Analysis)));
 
         drop(running);
-        assert!(operations.running("m1").is_none());
-        assert!(operations.start("m1", Operation::Analysis).is_some());
+        assert!(operations.running(1).is_none());
+        assert!(operations.start(1, Operation::Analysis).is_some());
     }
 }

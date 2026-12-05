@@ -33,6 +33,8 @@ struct Inner {
     session: RefCell<Session>,
     /// The main thread's connection. `Err` holds why the database could not be opened.
     db: RefCell<Result<Connection, String>>,
+    /// Where background tasks open their own connections
+    database: PathBuf,
     file: StateFile,
     /// A change not written yet
     dirty: Cell<bool>,
@@ -58,6 +60,7 @@ impl Store {
                 ..Session::default()
             }),
             db: RefCell::new(db),
+            database: database.to_path_buf(),
             file,
             dirty: Cell::new(false),
             timer: Cell::new(None),
@@ -152,7 +155,13 @@ impl Store {
         self.with_db(|c| notes::delete(c, id))
     }
 
-    fn with_db<R>(
+    /// The database file, for a background task to open its own connection
+    pub fn database(&self) -> PathBuf {
+        self.0.database.clone()
+    }
+
+    /// Run `f` with the main thread's connection
+    pub fn with_db<R>(
         &self,
         f: impl FnOnce(&mut Connection) -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
