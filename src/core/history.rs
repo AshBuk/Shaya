@@ -77,13 +77,19 @@ pub fn messages(conn: &Connection, id: i64) -> Result<Option<Vec<Message>>> {
 
 /// Messages that contain every word of `query`, best first, in all projects
 pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Found>> {
-    let hits = db::search(conn, query, &db::projects(conn)?, limit)?;
+    let hits = db::search(
+        conn,
+        query,
+        &[db::Kind::Message],
+        &db::projects(conn)?,
+        limit,
+    )?;
     let mut stmt = conn.prepare_cached(
         "SELECT c.id, c.title FROM message m JOIN conversation c ON c.id = m.conversation
          WHERE m.id = ?1",
     )?;
     let mut found = Vec::new();
-    for hit in hits.into_iter().filter(|h| h.kind == db::Kind::Message) {
+    for hit in hits {
         let row = stmt
             .query_row([hit.id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
@@ -240,12 +246,18 @@ mod tests {
         delete(&mut conn, gone).unwrap();
 
         assert_eq!(titles(&conn), ["kept"]);
-        let hits = db::search(&conn, "words", &[db::PERSONAL], 10).unwrap();
+        let hits = db::search(&conn, "words", &[db::Kind::Message], &[db::PERSONAL], 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert!(
-            db::search(&conn, "forgotten", &[db::PERSONAL], 10)
-                .unwrap()
-                .is_empty()
+            db::search(
+                &conn,
+                "forgotten",
+                &[db::Kind::Message],
+                &[db::PERSONAL],
+                10
+            )
+            .unwrap()
+            .is_empty()
         );
     }
 
@@ -271,6 +283,20 @@ mod tests {
             (id, "storage")
         );
         assert!(search(&conn, "absent", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notes_that_match_do_not_crowd_out_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let id = add(&mut conn, "chat", &[message(Role::User, "Go SQLite")]).unwrap();
+        for _ in 0..3 {
+            crate::core::notes::add(&mut conn, "Go", "").unwrap();
+        }
+
+        let found = search(&conn, "go", 3).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].conversation, id);
     }
 
     #[test]

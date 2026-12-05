@@ -212,12 +212,18 @@ pub fn projects(conn: &Connection) -> Result<Vec<i64>> {
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The best `limit` hits for `query` in `projects`. Every word of the query must
+/// The best `limit` hits of `kinds` for `query` in `projects`. Every word of the query must
 /// occur, in any order, as a substring of the text. A word shorter than three
 /// characters cannot use the trigram index and is matched by a scan.
-pub fn search(conn: &Connection, query: &str, projects: &[i64], limit: usize) -> Result<Vec<Hit>> {
+pub fn search(
+    conn: &Connection,
+    query: &str,
+    kinds: &[Kind],
+    projects: &[i64],
+    limit: usize,
+) -> Result<Vec<Hit>> {
     let words: Vec<&str> = query.split_whitespace().collect();
-    if words.is_empty() || projects.is_empty() {
+    if words.is_empty() || kinds.is_empty() || projects.is_empty() {
         return Ok(Vec::new());
     }
     let (long, short): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| w.chars().count() >= 3);
@@ -248,8 +254,12 @@ pub fn search(conn: &Connection, query: &str, projects: &[i64], limit: usize) ->
                 .replace('_', "\\_")
         ));
     }
-    let placeholders = vec!["?"; projects.len()].join(", ");
-    sql.push_str(&format!(" AND project IN ({placeholders})"));
+    let placeholders = |n| vec!["?"; n].join(", ");
+    sql.push_str(&format!(
+        " AND kind IN ({}) AND project IN ({})",
+        placeholders(kinds.len()),
+        placeholders(projects.len())
+    ));
     sql.push_str(if long.is_empty() {
         " ORDER BY rowid DESC"
     } else {
@@ -258,6 +268,7 @@ pub fn search(conn: &Connection, query: &str, projects: &[i64], limit: usize) ->
     sql.push_str(" LIMIT ?");
 
     let mut values: Vec<rusqlite::types::Value> = params.into_iter().map(Into::into).collect();
+    values.extend(kinds.iter().map(|&k| (k as i64).into()));
     values.extend(projects.iter().map(|&p| p.into()));
     values.push((limit as i64).into());
 
@@ -316,7 +327,7 @@ mod tests {
     }
 
     fn found(conn: &Connection, query: &str) -> Vec<i64> {
-        search(conn, query, &[PERSONAL], 10)
+        search(conn, query, &[Kind::Message], &[PERSONAL], 10)
             .unwrap()
             .into_iter()
             .map(|h| h.id)
@@ -462,7 +473,7 @@ mod tests {
         let (mut conn, _) = db_in(&dir);
         conversation(&mut conn, PERSONAL, &["we chose SQLite for storage"]);
 
-        let hit = &search(&conn, "sqlite", &[PERSONAL], 10).unwrap()[0];
+        let hit = &search(&conn, "sqlite", &[Kind::Message], &[PERSONAL], 10).unwrap()[0];
         assert_eq!(hit.kind, Kind::Message);
         let marked = format!("{}SQLite{}", MARK.0, MARK.1);
         assert!(hit.snippet.contains(&marked), "{:?}", hit.snippet);
@@ -488,7 +499,9 @@ mod tests {
             .unwrap();
         assert_eq!(count, 100);
         assert_eq!(
-            search(&conn, "parallel", &[PERSONAL], 1000).unwrap().len(),
+            search(&conn, "parallel", &[Kind::Message], &[PERSONAL], 1000)
+                .unwrap()
+                .len(),
             100
         );
     }
