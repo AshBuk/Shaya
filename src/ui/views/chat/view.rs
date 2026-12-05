@@ -360,12 +360,12 @@ pub fn build_input(
             .build();
     };
     let capture_area = add_action("capture-area", {
-        let (btn, attachment, status) = (capture_btn.clone(), attachment.clone(), status.clone());
-        Box::new(move || messaging::handle_area_capture_click(&btn, &attachment, &status))
+        let (btn, ctx) = (capture_btn.clone(), chat_ctx.clone());
+        Box::new(move || messaging::handle_area_capture_click(&btn, &ctx))
     });
     let capture_screen = add_action("capture-screen", {
-        let (btn, attachment, status) = (capture_btn.clone(), attachment.clone(), status.clone());
-        Box::new(move || messaging::handle_screenshot_click(&btn, &attachment, &status))
+        let (btn, ctx) = (capture_btn.clone(), chat_ctx.clone());
+        Box::new(move || messaging::handle_screenshot_click(&btn, &ctx))
     });
     follow(capture_btn.upcast_ref(), &capture_area);
     follow(capture_btn.upcast_ref(), &capture_screen);

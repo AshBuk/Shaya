@@ -117,98 +117,88 @@ pub fn input_text(input: &TextBuffer) -> String {
     input.text(&start, &end, false).to_string()
 }
 
-fn apply_captured_image(
-    attachment: &Attachment,
-    status: &StatusBar,
-    screenshot: capture::Screenshot,
+/// Attach `result` to the chat in `scope`. A capture that ends after the chat was
+/// cleared or replaced belongs to no open chat and is dropped.
+fn apply_capture(
+    ctx: &ChatContext,
+    scope: ChatScope,
+    result: anyhow::Result<Option<capture::Screenshot>>,
     log_prefix: &str,
 ) {
-    tracing::info!("{}: {}KB", log_prefix, screenshot.base64_data.len() / 1024);
-    attachment.set(ImageData {
-        base64_data: screenshot.base64_data,
-        mime_type: screenshot.mime_type,
-    });
-    status.clear();
+    if !scope.is_open(&ctx.store.session()) {
+        return;
+    }
+    match result {
+        Ok(Some(screenshot)) => {
+            tracing::info!("{}: {}KB", log_prefix, screenshot.base64_data.len() / 1024);
+            ctx.attachment.set(ImageData {
+                base64_data: screenshot.base64_data,
+                mime_type: screenshot.mime_type,
+            });
+            ctx.status.clear();
+        }
+        Ok(None) => ctx.status.clear(),
+        Err(e) => ctx.status.error(&format!("{e:#}")),
+    }
 }
 
 /// Wait for an external capture tool on a worker thread, so the UI and the
 /// Live Assistant timers keep running while the user selects an area.
 fn capture_in_background(
     button: &MenuButton,
-    attachment: &Attachment,
-    status: &StatusBar,
+    ctx: &ChatContext,
     capture: fn() -> anyhow::Result<capture::Screenshot>,
     log_prefix: &'static str,
 ) {
     button.set_sensitive(false);
     let button = button.clone();
-    let attachment = attachment.clone();
-    let status = status.clone();
+    let ctx = ctx.clone();
+    let scope = ChatScope::current(&ctx.store.session());
 
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(capture)
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Capture task failed")));
         button.set_sensitive(true);
-        match result {
-            Ok(screenshot) => apply_captured_image(&attachment, &status, screenshot, log_prefix),
-            Err(e) => status.error(&format!("{e:#}")),
-        }
+        apply_capture(&ctx, scope, result.map(Some), log_prefix);
     });
 }
 
 /// Handle area selection (slurp + grim)
-pub fn handle_area_capture_click(button: &MenuButton, attachment: &Attachment, status: &StatusBar) {
+pub fn handle_area_capture_click(button: &MenuButton, ctx: &ChatContext) {
     if capture::requires_async_portal() {
-        handle_screenshot_click(button, attachment, status);
+        handle_screenshot_click(button, ctx);
         return;
     }
 
-    status.busy("Select an area…");
-
+    ctx.status.busy("Select an area…");
     capture_in_background(
         button,
-        attachment,
-        status,
+        ctx,
         capture::capture_area,
         "Area screenshot attached",
     );
 }
 
 /// Handle full screenshot
-pub fn handle_screenshot_click(button: &MenuButton, attachment: &Attachment, status: &StatusBar) {
-    status.busy("Capturing…");
+pub fn handle_screenshot_click(button: &MenuButton, ctx: &ChatContext) {
+    ctx.status.busy("Capturing…");
 
     // GNOME Wayland portal flow is async and must run on the main loop.
     if capture::requires_async_portal() {
         button.set_sensitive(false);
         let button = button.clone();
-        let attachment = attachment.clone();
-        let status = status.clone();
+        let ctx = ctx.clone();
+        let scope = ChatScope::current(&ctx.store.session());
         glib::spawn_future_local(async move {
             let result = capture::take_screenshot_async().await;
             button.set_sensitive(true);
-            match result {
-                Ok(Some(screenshot)) => apply_captured_image(
-                    &attachment,
-                    &status,
-                    screenshot,
-                    "Screenshot attached via portal",
-                ),
-                Ok(None) => status.clear(),
-                Err(e) => status.error(&format!("{e:#}")),
-            }
+            apply_capture(&ctx, scope, result, "Screenshot attached via portal");
         });
         return;
     }
 
-    capture_in_background(
-        button,
-        attachment,
-        status,
-        capture::take_screenshot,
-        "Screenshot attached",
-    );
+    capture_in_background(button, ctx, capture::take_screenshot, "Screenshot attached");
 }
 
 /// Send message to AI
