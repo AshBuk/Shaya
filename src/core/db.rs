@@ -19,11 +19,11 @@
 
 use crate::core::utils;
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a connection waits for another one's write lock
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -146,7 +146,7 @@ pub fn open(path: &Path) -> Result<Connection> {
 
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    let mode = enable_wal(&conn)?;
     ensure!(
         mode.eq_ignore_ascii_case("wal"),
         "{} cannot use WAL (journal mode {mode}). The database needs a local file system, not a network one.",
@@ -156,6 +156,24 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// Switch to WAL and return the journal mode now in use. Connections that switch
+/// a new database at once get SQLITE_BUSY without the busy handler being called,
+/// so the switch is retried for the busy timeout.
+fn enable_wal(conn: &Connection) -> rusqlite::Result<String> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)) {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Run `change` in a transaction that holds the write lock from its start.
@@ -504,5 +522,25 @@ mod tests {
                 .len(),
             100
         );
+    }
+
+    #[test]
+    fn a_new_database_opened_twice_at_once_opens_both_times() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("shaya.db");
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                let opens = [(); 2].map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        open(&path).map(drop)
+                    })
+                });
+                for opened in opens {
+                    opened.join().unwrap().unwrap();
+                }
+            });
+        }
     }
 }
