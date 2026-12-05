@@ -72,21 +72,8 @@ impl ListenRecorder {
             bail!("Not listening");
         }
 
-        if let Some(mut process) = self.process.take() {
-            // Signal only a child that was not reaped yet: has_exited() may have reaped
-            // it, and its PID can already belong to another process.
-            if matches!(process.try_wait(), Ok(None)) {
-                // Send SIGTERM to allow process to finalize WAV header
-                #[cfg(unix)]
-                #[allow(unsafe_code)]
-                unsafe {
-                    libc::kill(process.id() as i32, libc::SIGTERM);
-                }
-                #[cfg(not(unix))]
-                let _ = process.kill();
-            }
-            // Wait for process to finish writing header
-            let _ = process.wait();
+        if let Some(process) = self.process.take() {
+            crate::core::utils::stop_recorder(process);
         }
 
         self.is_listening = false;
