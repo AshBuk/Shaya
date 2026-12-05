@@ -17,6 +17,7 @@ use crate::core::utils;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -171,16 +172,41 @@ pub fn protect_storage() {
 }
 
 /// Release meetings an interrupted run left mid-operation, which the list offers
-/// no action for. Run at startup, before any recording can start.
+/// no action for, and remove audio directories no meeting names, left by a crash
+/// before the row was saved. Run at startup, before any recording can start.
 pub fn recover(conn: &mut Connection) -> Result<()> {
-    db::write(conn, |tx| {
+    recover_in(conn, &base_dir())
+}
+
+fn recover_in(conn: &mut Connection, base: &Path) -> Result<()> {
+    let known: HashSet<String> = db::write(conn, |tx| {
         tx.execute(
             "UPDATE meeting SET status = 'completed', last_error = 'Interrupted when Shaya closed'
              WHERE status IN ('recording', 'converting', 'transcribing')",
             [],
         )?;
-        Ok(())
-    })
+        let mut stmt = tx.prepare("SELECT dir FROM meeting")?;
+        let dirs = stmt.query_map([], |r| r.get(0))?;
+        Ok(dirs.collect::<rusqlite::Result<_>>()?)
+    })?;
+    let Ok(entries) = fs::read_dir(base) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let orphan = entry.file_type().is_ok_and(|t| t.is_dir())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| !known.contains(name));
+        if orphan {
+            let path = entry.path();
+            match fs::remove_dir_all(&path) {
+                Ok(()) => tracing::info!("Removed audio without a meeting: {}", path.display()),
+                Err(e) => tracing::warn!("Failed to remove {}: {e}", path.display()),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every meeting, newest first
@@ -441,6 +467,26 @@ mod tests {
         let path = dir.join(name);
         fs::write(&path, "audio").unwrap();
         path
+    }
+
+    #[test]
+    fn startup_releases_interrupted_meetings_and_removes_audio_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let meeting = added(&mut conn);
+        let base = dir.path().join("meetings");
+        let kept = base.join(&meeting.dir);
+        let orphan = base.join("meeting-0");
+        fs::create_dir_all(&kept).unwrap();
+        fs::create_dir_all(&orphan).unwrap();
+
+        recover_in(&mut conn, &base).unwrap();
+
+        let meeting = get(&conn, meeting.id).unwrap().unwrap();
+        assert_eq!(meeting.status, MeetingStatus::Completed);
+        assert!(meeting.last_error.is_some());
+        assert!(kept.exists());
+        assert!(!orphan.exists());
     }
 
     #[test]

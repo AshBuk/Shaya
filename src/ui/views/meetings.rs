@@ -94,7 +94,7 @@ pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
 
     meeting::protect_storage();
     if let Err(e) = store.with_db(meeting::recover) {
-        tracing::warn!("Failed to release interrupted meetings: {e:#}");
+        tracing::warn!("Failed to recover meetings: {e:#}");
     }
 
     let recorder: Rc<RefCell<Option<MeetingRecorder>>> = Rc::new(RefCell::new(None));
