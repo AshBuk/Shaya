@@ -6,7 +6,7 @@
 
 //! Application state with persistence
 //!
-//! `AppState` is what goes to `settings.json`: settings, prompts and cheatsheets.
+//! `AppState` is what goes to `settings.json`: settings and prompts.
 //! `Session` lives only while the app runs: the open chat, its generation and the
 //! load errors. `StateFile` refuses to write when an unreadable file could not be
 //! moved aside.
@@ -379,14 +379,6 @@ pub struct SystemPrompt {
     pub content: String,
 }
 
-/// Cheatsheet note (markdown-rendered)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Cheatsheet {
-    pub id: String,
-    pub name: String,
-    pub content: String,
-}
-
 impl Default for SystemPrompt {
     fn default() -> Self {
         Self {
@@ -397,7 +389,7 @@ impl Default for SystemPrompt {
     }
 }
 
-/// What is saved to `settings.json`. Conversations have their own files, see [`crate::core::history`].
+/// What is saved to `settings.json`. Conversations are in the database, see [`crate::core::history`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppState {
@@ -405,7 +397,6 @@ pub struct AppState {
     pub prompts: Vec<SystemPrompt>,
     /// Active prompt IDs (multiple prompts combined for AI)
     pub active_prompt_ids: Vec<String>,
-    pub cheatsheets: Vec<Cheatsheet>,
 }
 
 impl Default for AppState {
@@ -414,7 +405,6 @@ impl Default for AppState {
             settings: Settings::default(),
             prompts: vec![SystemPrompt::default()],
             active_prompt_ids: vec!["default".to_string()],
-            cheatsheets: Vec::new(),
         }
     }
 }
@@ -426,8 +416,6 @@ pub struct Session {
     /// Changes whenever the open chat is replaced, so a request that finishes
     /// later can tell its result belongs to a chat that is gone.
     pub chat_generation: u64,
-    /// ID of a failed Save to History of the open chat, which a retry reuses
-    pub unsaved_conversation: Option<String>,
     /// Why saved settings or conversations could not be loaded, for the user
     pub load_errors: Vec<String>,
 }
@@ -437,7 +425,6 @@ impl Session {
     pub fn replace_chat(&mut self, messages: Vec<Message>) {
         self.current_messages = messages;
         self.chat_generation += 1;
-        self.unsaved_conversation = None;
     }
 }
 
@@ -579,24 +566,6 @@ impl AppState {
             return true;
         }
         false
-    }
-
-    /// Add new cheatsheet, returns its ID
-    pub fn add_cheatsheet(&mut self, name: String, content: String) -> String {
-        let id = utils::unique_id(format!("cheat-{}", Utc::now().timestamp_millis()), |id| {
-            self.cheatsheets.iter().any(|c| c.id == id)
-        });
-        self.cheatsheets.push(Cheatsheet {
-            id: id.clone(),
-            name,
-            content,
-        });
-        id
-    }
-
-    /// Remove cheatsheet by ID
-    pub fn remove_cheatsheet(&mut self, id: &str) {
-        self.cheatsheets.retain(|c| c.id != id);
     }
 }
 
@@ -851,17 +820,13 @@ mod tests {
     }
 
     #[test]
-    fn replacing_the_chat_changes_its_generation_and_forgets_a_failed_save() {
-        let mut session = Session {
-            unsaved_conversation: Some("1".to_string()),
-            ..Session::default()
-        };
+    fn replacing_the_chat_changes_its_generation() {
+        let mut session = Session::default();
         let before = session.chat_generation;
 
         session.replace_chat(Vec::new());
 
         assert_ne!(session.chat_generation, before);
-        assert_eq!(session.unsaved_conversation, None);
     }
 
     #[test]

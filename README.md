@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/f784e2ab-19d0-4e37-95b7-e8a60eb7ab86
 | **Meeting Recorder** | Capture mic + system audio, transcribe, get AI analysis |
 | **Live Assistant** | Listens to a call, transcribes it in short chunks and suggests what to say when a question comes up |
 | **Prompt Library** | Manage and switch system prompts for different scenarios |
-| **Cheatsheets** | Quick-access markdown notes with live preview |
+| **Notes** | Markdown notes with live preview, stored with the rest of your text |
 | **Conversation History** | Browse, continue, or delete past sessions |
 | **Appearance** | Adjustable opacity, light/dark theme |
 | **Quick Toggle** | Running `shaya` again shows or hides the window, see [OVERLAY_GUIDE](docs/OVERLAY_GUIDE.md#toggle-shortcut) |

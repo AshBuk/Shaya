@@ -12,7 +12,8 @@ You are a staff Rust engineer. Write concise, idiomatic Rust.
 The code is the documentation of its structure. These rules are not visible from one file:
 
 - GTK objects and `ui::store::Store` (`Rc<RefCell>`) stay on the main thread. Blocking work, HTTP included, runs in `gio::spawn_blocking`; a late result is dropped when `Session::chat_generation` changed.
-- Views change the saved state only through `Store::update`, which saves after a delay. Editors that report the result call `Store::save_now`. Conversations are written at once, and the list in memory changes only after the file did.
+- Views change the saved state only through `Store::update`, which saves after a delay. Editors that report the result call `Store::save_now`.
+- User text lives in SQLite (`core::db`), binary data in files. Each process and background task opens its own connection; every write goes through `db::write`, which starts with `BEGIN IMMEDIATE`. Search follows the tables through triggers in the same transaction.
 - User data directories are `0700` and files with user text `0600`, through `core::utils`. Temporary audio, screenshots, the lock and debug logs live in `$XDG_RUNTIME_DIR/shaya`.
 - Overlay behavior depends on the compositor; see `docs/OVERLAY_GUIDE.md`.
 - `docs/internal/` holds working documents and is not committed.

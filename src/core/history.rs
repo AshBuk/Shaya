@@ -4,412 +4,308 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! Saved conversations, one `<id>.json` file each, apart from the settings
+//! Saved conversations in the database. A conversation and its messages are
+//! written in one transaction, so a failed save leaves nothing to retry around.
 
-use crate::core::state::Message;
-use crate::core::utils;
-use anyhow::{Result, bail};
+use crate::core::db;
+use crate::core::state::{Message, Role};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use rusqlite::{Connection, OptionalExtension, params};
 
-/// Conversation history entry
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A saved conversation without its messages, for the list
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
-    pub id: String,
+    pub id: i64,
     pub title: String,
-    pub messages: Vec<Message>,
     pub created_at: DateTime<Utc>,
+    pub message_count: usize,
 }
 
-/// The conversations on disk and in memory. The list changes only after its file did.
-#[derive(Debug)]
-pub struct History {
-    dir: PathBuf,
-    /// Oldest first, by `(created_at, id)`
-    conversations: Vec<Conversation>,
+/// A message that matched a search
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub conversation: i64,
+    pub title: String,
+    /// Text around the match, marked with [`db::MARK`]
+    pub snippet: String,
 }
 
-impl History {
-    /// `history/` in the user's data directory, beside the meetings
-    pub fn default_dir() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("shaya")
-            .join("history")
-    }
-
-    /// Read every conversation in `dir`. An unreadable file stays on disk and is
-    /// reported, and the others load anyway. A missing directory is an empty history.
-    pub fn load(dir: PathBuf) -> (Self, Option<String>) {
-        let mut history = Self {
-            dir,
-            conversations: Vec::new(),
-        };
-        let entries = match fs::read_dir(&history.dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return (history, None),
-            Err(e) => {
-                tracing::error!("Failed to read {:?}: {}", history.dir, e);
-                let error = format!(
-                    "Saved conversations could not be read ({e}) from {}",
-                    history.dir.display()
-                );
-                return (history, Some(error));
-            }
-        };
-
-        let mut failed = Vec::new();
-        for entry in entries {
-            let path = match entry {
-                Ok(entry) => entry.path(),
-                Err(e) => {
-                    failed.push(e.to_string());
-                    continue;
-                }
-            };
-            let Some(id) = conversation_id(&path) else {
-                continue;
-            };
-            match read(&path, id) {
-                Ok(conversation) => history.conversations.push(conversation),
-                Err(e) => {
-                    tracing::error!("Failed to load {:?}: {:#}", path, e);
-                    failed.push(format!("{} ({e:#})", path.display()));
-                }
-            }
-        }
-        history
-            .conversations
-            .sort_by(|a, b| order(a).cmp(&order(b)));
-
-        let error = (!failed.is_empty()).then(|| {
-            format!(
-                "Some saved conversations could not be read and were left on disk: {}",
-                failed.join(", ")
-            )
-        });
-        (history, error)
-    }
-
-    pub fn conversations(&self) -> &[Conversation] {
-        &self.conversations
-    }
-
-    pub fn get(&self, id: &str) -> Option<&Conversation> {
-        self.conversations.iter().find(|c| c.id == id)
-    }
-
-    /// Save a chat as a new conversation. A failed save leaves its ID in `attempt`,
-    /// and the retry writes that ID again: the failed write may have reached the disk.
-    pub fn add(
-        &mut self,
-        attempt: &mut Option<String>,
-        title: String,
-        messages: Vec<Message>,
-    ) -> Result<()> {
-        let created_at = Utc::now();
-        let id = attempt.take().unwrap_or_else(|| self.new_id(created_at));
-        let conversation = Conversation {
-            id,
-            title,
-            messages,
-            created_at,
-        };
-        if let Err(e) = self.write(&conversation) {
-            *attempt = Some(conversation.id);
-            return Err(e);
-        }
-        let at = self
-            .conversations
-            .partition_point(|c| order(c) < order(&conversation));
-        self.conversations.insert(at, conversation);
-        Ok(())
-    }
-
-    /// Remove a conversation's file, then the conversation
-    pub fn delete(&mut self, id: &str) -> Result<()> {
-        match fs::remove_file(self.path(id)?) {
-            Ok(()) => tracing::info!("Conversation deleted: {}", id),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        self.conversations.retain(|c| c.id != id);
-        Ok(())
-    }
-
-    /// An ID no loaded conversation and no file uses, including a file that
-    /// could not be read, so a new save cannot overwrite it.
-    fn new_id(&self, created_at: DateTime<Utc>) -> String {
-        utils::unique_id(created_at.timestamp_millis().to_string(), |id| {
-            self.get(id).is_some() || self.file(id).exists()
+/// Every conversation, oldest first
+pub fn conversations(conn: &Connection) -> Result<Vec<Conversation>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.id, c.title, c.created_at, count(m.id)
+         FROM conversation c LEFT JOIN message m ON m.conversation = c.id
+         GROUP BY c.id ORDER BY c.created_at, c.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Conversation {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            created_at: DateTime::from_timestamp_millis(r.get(2)?).unwrap_or_default(),
+            message_count: r.get::<_, i64>(3)? as usize,
         })
-    }
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
 
-    fn write(&self, conversation: &Conversation) -> Result<()> {
-        let path = self.path(&conversation.id)?;
-        utils::ensure_private_dir(&self.dir)?;
-        let content = serde_json::to_string_pretty(conversation)?;
-        utils::write_private(&path, content.as_bytes())?;
-        tracing::info!("Conversation saved to {:?}", path);
-        Ok(())
+/// The messages of a conversation in order, `None` for an unknown ID
+pub fn messages(conn: &Connection, id: i64) -> Result<Option<Vec<Message>>> {
+    let exists = conn
+        .query_row("SELECT 1 FROM conversation WHERE id = ?1", [id], |_| Ok(()))
+        .optional()?;
+    if exists.is_none() {
+        return Ok(None);
     }
+    let mut stmt = conn.prepare_cached(
+        "SELECT role, body FROM message WHERE conversation = ?1 ORDER BY position",
+    )?;
+    let rows = stmt.query_map([id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut messages = Vec::new();
+    for row in rows {
+        let (role, content) = row?;
+        messages.push(Message {
+            role: role_from_str(&role)?,
+            content,
+            image: None,
+        });
+    }
+    Ok(Some(messages))
+}
 
-    /// The file of `id`, refusing an ID that could point elsewhere
-    fn path(&self, id: &str) -> Result<PathBuf> {
-        if !valid_id(id) {
-            bail!("Invalid conversation ID {id:?}");
+/// Messages that contain every word of `query`, best first, in all projects
+pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Found>> {
+    let hits = db::search(
+        conn,
+        query,
+        &[db::Kind::Message],
+        &db::projects(conn)?,
+        limit,
+    )?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.id, c.title FROM message m JOIN conversation c ON c.id = m.conversation
+         WHERE m.id = ?1",
+    )?;
+    let mut found = Vec::new();
+    for hit in hits {
+        let row = stmt
+            .query_row([hit.id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((conversation, title)) = row {
+            found.push(Found {
+                conversation,
+                title,
+                snippet: hit.snippet,
+            });
         }
-        Ok(self.file(id))
     }
+    Ok(found)
+}
 
-    fn file(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.json"))
+/// Save a chat as a new conversation. Images are not saved.
+pub fn add(conn: &mut Connection, title: &str, messages: &[Message]) -> Result<i64> {
+    db::write(conn, |tx| {
+        tx.execute(
+            "INSERT INTO conversation (project, title, created_at) VALUES (?1, ?2, ?3)",
+            params![db::PERSONAL, title, Utc::now().timestamp_millis()],
+        )?;
+        let id = tx.last_insert_rowid();
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO message (conversation, position, role, body) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (position, message) in messages.iter().enumerate() {
+            insert.execute(params![
+                id,
+                position as i64,
+                role_str(&message.role),
+                message.content
+            ])?;
+        }
+        Ok(id)
+    })
+}
+
+/// Delete a conversation with its messages. An unknown ID is no error.
+pub fn delete(conn: &mut Connection, id: i64) -> Result<()> {
+    db::write(conn, |tx| {
+        tx.execute("DELETE FROM conversation WHERE id = ?1", [id])?;
+        Ok(())
+    })
+}
+
+fn role_str(role: &Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::System => "system",
     }
 }
 
-fn order(c: &Conversation) -> (DateTime<Utc>, &str) {
-    (c.created_at, &c.id)
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// The ID a file holds, or `None` for a file that is no conversation, such as
-/// the temporary file of an interrupted write
-fn conversation_id(path: &Path) -> Option<&str> {
-    if path.extension()? != "json" {
-        return None;
-    }
-    let id = path.file_stem()?.to_str()?;
-    valid_id(id).then_some(id)
-}
-
-fn read(path: &Path, id: &str) -> Result<Conversation> {
-    let conversation: Conversation = serde_json::from_str(&fs::read_to_string(path)?)?;
-    if conversation.id != id {
-        bail!("it holds conversation {:?}", conversation.id);
-    }
-    Ok(conversation)
+fn role_from_str(role: &str) -> rusqlite::Result<Role> {
+    Ok(match role {
+        "user" => Role::User,
+        "assistant" => Role::Assistant,
+        "system" => Role::System,
+        // The schema allows only these three.
+        other => {
+            return Err(rusqlite::Error::InvalidColumnType(
+                0,
+                format!("role {other:?}"),
+                rusqlite::types::Type::Text,
+            ));
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::state::Role;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::core::state::ImageData;
 
-    fn dir_in(root: &tempfile::TempDir) -> PathBuf {
-        root.path().join("history")
+    fn db_in(dir: &tempfile::TempDir) -> Connection {
+        db::open(&dir.path().join("shaya.db")).unwrap()
     }
 
-    fn message(text: &str) -> Vec<Message> {
-        vec![Message {
-            role: Role::User,
+    fn message(role: Role, text: &str) -> Message {
+        Message {
+            role,
             content: text.to_string(),
             image: None,
-        }]
+        }
     }
 
-    fn add(history: &mut History, title: &str) -> String {
-        history
-            .add(&mut None, title.to_string(), message(title))
-            .unwrap();
-        history.conversations.last().unwrap().id.clone()
-    }
-
-    fn titles(history: &History) -> Vec<&str> {
-        history
-            .conversations()
-            .iter()
-            .map(|c| c.title.as_str())
+    fn titles(conn: &Connection) -> Vec<String> {
+        conversations(conn)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.title)
             .collect()
     }
 
-    fn files(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(dir)
+    #[test]
+    fn conversations_are_listed_oldest_first_with_their_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        add(&mut conn, "first", &[message(Role::User, "a")]).unwrap();
+        add(
+            &mut conn,
+            "second",
+            &[message(Role::User, "b"), message(Role::Assistant, "c")],
+        )
+        .unwrap();
+
+        let list = conversations(&db_in(&dir)).unwrap();
+        assert_eq!(titles(&conn), ["first", "second"]);
+        assert_eq!(list[1].message_count, 2);
+        assert!(list[0].created_at <= list[1].created_at);
+    }
+
+    #[test]
+    fn messages_come_back_in_order_with_their_roles_and_without_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let mut with_image = message(Role::User, "look");
+        with_image.image = Some(ImageData {
+            base64_data: "AAAA".to_string(),
+            mime_type: "image/png".to_string(),
+        });
+        let sent = [
+            message(Role::System, "rules"),
+            with_image,
+            message(Role::Assistant, "seen"),
+        ];
+        let id = add(&mut conn, "chat", &sent).unwrap();
+
+        let loaded = messages(&conn, id).unwrap().unwrap();
+        let shape: Vec<_> = loaded
+            .iter()
+            .map(|m| (m.role.clone(), m.content.as_str()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (Role::System, "rules"),
+                (Role::User, "look"),
+                (Role::Assistant, "seen")
+            ]
+        );
+        assert!(loaded.iter().all(|m| m.image.is_none()));
+        assert!(messages(&conn, id + 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_removes_the_conversation_and_its_search_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let gone = add(&mut conn, "gone", &[message(Role::User, "forgotten words")]).unwrap();
+        add(&mut conn, "kept", &[message(Role::User, "kept words")]).unwrap();
+
+        delete(&mut conn, gone).unwrap();
+        delete(&mut conn, gone).unwrap();
+
+        assert_eq!(titles(&conn), ["kept"]);
+        let hits = db::search(&conn, "words", &[db::Kind::Message], &[db::PERSONAL], 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            db::search(
+                &conn,
+                "forgotten",
+                &[db::Kind::Message],
+                &[db::PERSONAL],
+                10
+            )
             .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
+            .is_empty()
+        );
     }
 
     #[test]
-    fn saved_conversations_load_in_order_with_private_files() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        let (mut history, error) = History::load(dir.clone());
-        assert!(error.is_none());
+    fn search_finds_the_conversation_of_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        add(&mut conn, "other", &[message(Role::User, "nothing here")]).unwrap();
+        let id = add(
+            &mut conn,
+            "storage",
+            &[
+                message(Role::User, "hi"),
+                message(Role::Assistant, "we keep text in SQLite"),
+            ],
+        )
+        .unwrap();
 
-        let first = add(&mut history, "first");
-        let second = add(&mut history, "second");
-
-        let (loaded, error) = History::load(dir.clone());
-        assert!(error.is_none());
-        assert_eq!(titles(&loaded), ["first", "second"]);
-        assert_eq!(loaded.get(&first).unwrap().messages[0].content, "first");
-        assert_ne!(first, second);
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&dir.join(format!("{first}.json"))), 0o600);
+        let found = search(&conn, "sqlite", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].conversation, found[0].title.as_str()),
+            (id, "storage")
+        );
+        assert!(search(&conn, "absent", 10).unwrap().is_empty());
     }
 
     #[test]
-    fn delete_removes_the_file_and_the_entry() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        let (mut history, _) = History::load(dir.clone());
-        let gone = add(&mut history, "gone");
-        add(&mut history, "kept");
-
-        history.delete(&gone).unwrap();
-
-        assert_eq!(titles(&history), ["kept"]);
-        assert_eq!(titles(&History::load(dir).0), ["kept"]);
-        assert!(history.delete(&gone).is_ok());
-    }
-
-    #[test]
-    fn ids_that_could_leave_the_directory_are_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let (mut history, _) = History::load(dir_in(&root));
-        fs::write(root.path().join("outside.json"), "kept").unwrap();
-
-        assert!(history.delete("../outside").is_err());
-        assert!(history.delete("").is_err());
-        assert!(root.path().join("outside.json").exists());
-    }
-
-    #[test]
-    fn a_broken_file_is_reported_kept_and_never_overwritten() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        let (mut history, _) = History::load(dir.clone());
-        add(&mut history, "valid");
-        // Named like the ID the next save would take
-        let now = Utc::now().timestamp_millis();
-        let broken: Vec<_> = (now..now + 50)
-            .map(|ms| dir.join(format!("{ms}.json")))
-            .filter(|path| !path.exists())
-            .collect();
-        for path in &broken {
-            fs::write(path, "{ broken").unwrap();
+    fn notes_that_match_do_not_crowd_out_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let id = add(&mut conn, "chat", &[message(Role::User, "Go SQLite")]).unwrap();
+        for _ in 0..3 {
+            crate::core::notes::add(&mut conn, "Go", "").unwrap();
         }
 
-        let (mut history, error) = History::load(dir.clone());
-        assert_eq!(titles(&history), ["valid"]);
-        assert!(error.unwrap().contains(&broken[0].display().to_string()));
-
-        add(&mut history, "new");
-        for path in &broken {
-            assert_eq!(fs::read_to_string(path).unwrap(), "{ broken");
-        }
-        assert_eq!(titles(&History::load(dir).0), ["valid", "new"]);
+        let found = search(&conn, "go", 3).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].conversation, id);
     }
 
     #[test]
-    fn a_file_under_another_id_is_reported() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        let (mut history, _) = History::load(dir.clone());
-        let id = add(&mut history, "moved");
-        fs::rename(dir.join(format!("{id}.json")), dir.join("other.json")).unwrap();
+    fn an_empty_chat_is_saved_as_an_empty_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let id = add(&mut conn, "empty", &[]).unwrap();
 
-        let (history, error) = History::load(dir);
-
-        assert!(history.conversations().is_empty());
-        assert!(error.unwrap().contains("other.json"));
-    }
-
-    #[test]
-    fn files_that_are_no_conversation_are_ignored() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join(".1.json.42.tmp"), "partial").unwrap();
-        fs::write(dir.join("notes.txt"), "").unwrap();
-
-        let (history, error) = History::load(dir);
-
-        assert!(history.conversations().is_empty());
-        assert!(error.is_none());
-    }
-
-    #[test]
-    fn an_unreadable_directory_is_reported() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        fs::write(&dir, "a file, not a directory").unwrap();
-
-        let (history, error) = History::load(dir);
-
-        assert!(history.conversations().is_empty());
-        assert!(error.is_some());
-    }
-
-    #[test]
-    fn a_retry_after_a_failed_save_reuses_its_id() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        // A file where the directory should be makes the save fail.
-        fs::write(&dir, "").unwrap();
-        let mut history = History {
-            dir: dir.clone(),
-            conversations: Vec::new(),
-        };
-        let mut attempt = None;
-
-        let failed = history.add(&mut attempt, "chat".to_string(), message("chat"));
-        assert!(failed.is_err());
-        assert!(history.conversations().is_empty());
-        let id = attempt.clone().unwrap();
-
-        fs::remove_file(&dir).unwrap();
-        // The failed write reached the disk before it reported an error.
-        utils::ensure_private_dir(&dir).unwrap();
-        fs::write(dir.join(format!("{id}.json")), "partial").unwrap();
-        history
-            .add(&mut attempt, "chat".to_string(), message("chat"))
-            .unwrap();
-
-        assert!(attempt.is_none());
-        assert_eq!(history.conversations()[0].id, id);
-        assert_eq!(files(&dir), [format!("{id}.json")]);
-        assert_eq!(titles(&History::load(dir).0), ["chat"]);
-    }
-
-    #[test]
-    fn ids_made_in_one_millisecond_stay_unique() {
-        let root = tempfile::tempdir().unwrap();
-        let (mut history, _) = History::load(dir_in(&root));
-        let ids: Vec<_> = (0..3).map(|_| add(&mut history, "")).collect();
-
-        assert_ne!(ids[0], ids[1]);
-        assert_ne!(ids[1], ids[2]);
-    }
-
-    #[test]
-    fn saving_one_conversation_leaves_the_others_unchanged() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = dir_in(&root);
-        let (mut history, _) = History::load(dir.clone());
-        let id = add(&mut history, "old");
-        let path = dir.join(format!("{id}.json"));
-        let before = (
-            fs::read(&path).unwrap(),
-            fs::metadata(&path).unwrap().modified().unwrap(),
-        );
-
-        add(&mut history, "new");
-
-        let after = (
-            fs::read(&path).unwrap(),
-            fs::metadata(&path).unwrap().modified().unwrap(),
-        );
-        assert_eq!(before, after);
+        assert!(messages(&conn, id).unwrap().unwrap().is_empty());
+        assert_eq!(conversations(&conn).unwrap()[0].message_count, 0);
     }
 }

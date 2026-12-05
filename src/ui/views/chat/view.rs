@@ -387,22 +387,26 @@ pub fn build_input(
         Box::new(move || open_chat(&ctx, Vec::new()))
     });
     // History opens a saved conversation by its ID.
-    let open = gio::SimpleAction::new("open", Some(glib::VariantTy::STRING));
+    let open = gio::SimpleAction::new("open", Some(glib::VariantTy::INT64));
     open.connect_activate({
         let stack = stack.clone();
         move |_, id| {
-            let Some(id) = id.and_then(|id| id.str()) else {
+            let Some(id) = id.and_then(|id| id.get::<i64>()) else {
                 return;
             };
-            let messages = chat_ctx
-                .store
-                .history()
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.messages.clone());
-            if let Some(messages) = messages {
-                open_chat(&chat_ctx, messages);
-                stack.set_visible_child_name("chat");
+            match chat_ctx.store.conversation_messages(id) {
+                Ok(Some(messages)) => {
+                    open_chat(&chat_ctx, messages);
+                    stack.set_visible_child_name("chat");
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!("Failed to open conversation {id}: {e:#}");
+                    chat_ctx
+                        .status
+                        .error(&format!("Conversation not opened: {e:#}"));
+                    stack.set_visible_child_name("chat");
+                }
             }
         }
     });
@@ -463,7 +467,7 @@ fn save_to_history(store: &Store, status: &StatusBar) {
         })
         .unwrap_or_else(|| "Untitled".to_string());
 
-    match store.save_conversation(title, messages) {
+    match store.save_conversation(&title, &messages) {
         Ok(()) => status.flash("Saved to history"),
         Err(e) => {
             tracing::error!("Failed to save history: {e:#}");

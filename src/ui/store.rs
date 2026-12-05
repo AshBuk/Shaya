@@ -6,11 +6,14 @@
 
 //! The app state the views share, and when it is saved
 
-use crate::core::history::{Conversation, History};
+use crate::core::db;
+use crate::core::history::{self, Conversation, Found};
+use crate::core::notes::{self, Note};
 use crate::core::state::{AppState, Loaded, Message, Session, StateFile};
 use gtk4::glib;
+use rusqlite::Connection;
 use std::cell::{Cell, Ref, RefCell, RefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -19,7 +22,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Owns the state and writes it to disk. Every change goes through [`Store::update`],
 /// which schedules the save, so no view decides when to save.
-/// Conversations are saved apart, each at once by its own method.
+/// Conversations and notes live in the database and are written at once by their own methods.
 ///
 /// A borrow from [`Store::state`] must end before `update`, or `update` panics.
 #[derive(Clone)]
@@ -28,7 +31,8 @@ pub struct Store(Rc<Inner>);
 struct Inner {
     state: RefCell<AppState>,
     session: RefCell<Session>,
-    history: RefCell<History>,
+    /// The main thread's connection. `Err` holds why the database could not be opened.
+    db: RefCell<Result<Connection, String>>,
     file: StateFile,
     /// A change not written yet
     dirty: Cell<bool>,
@@ -37,19 +41,23 @@ struct Inner {
 
 impl Store {
     pub fn load() -> Self {
-        Self::open(StateFile::default_path(), History::default_dir())
+        Self::open(StateFile::default_path(), &db::default_path())
     }
 
-    fn open(settings: PathBuf, history: PathBuf) -> Self {
+    fn open(settings: PathBuf, database: &Path) -> Self {
         let Loaded { file, state, error } = StateFile::load(settings);
-        let (history, history_error) = History::load(history);
+        let db = db::open(database).map_err(|e| {
+            tracing::error!("Failed to open the database: {e:#}");
+            format!("Saved conversations and notes are unavailable: {e:#}")
+        });
+        let db_error = db.as_ref().err().cloned();
         Self(Rc::new(Inner {
             state: RefCell::new(state),
             session: RefCell::new(Session {
-                load_errors: error.into_iter().chain(history_error).collect(),
+                load_errors: error.into_iter().chain(db_error).collect(),
                 ..Session::default()
             }),
-            history: RefCell::new(history),
+            db: RefCell::new(db),
             file,
             dirty: Cell::new(false),
             timer: Cell::new(None),
@@ -103,22 +111,55 @@ impl Store {
     }
 
     /// Saved conversations, oldest first
-    pub fn history(&self) -> Ref<'_, [Conversation]> {
-        Ref::map(self.0.history.borrow(), History::conversations)
+    pub fn history(&self) -> anyhow::Result<Vec<Conversation>> {
+        self.with_db(|c| history::conversations(c))
     }
 
-    /// Save the open chat as a new conversation. A retry after a failure
-    /// writes the same conversation, so it cannot appear twice.
-    pub fn save_conversation(&self, title: String, messages: Vec<Message>) -> anyhow::Result<()> {
-        let mut session = self.0.session.borrow_mut();
-        self.0
-            .history
-            .borrow_mut()
-            .add(&mut session.unsaved_conversation, title, messages)
+    /// Saved messages that match `query`, best first
+    pub fn search_history(&self, query: &str, limit: usize) -> anyhow::Result<Vec<Found>> {
+        self.with_db(|c| history::search(c, query, limit))
     }
 
-    pub fn delete_conversation(&self, id: &str) -> anyhow::Result<()> {
-        self.0.history.borrow_mut().delete(id)
+    /// The messages of a saved conversation, `None` for an unknown ID
+    pub fn conversation_messages(&self, id: i64) -> anyhow::Result<Option<Vec<Message>>> {
+        self.with_db(|c| history::messages(c, id))
+    }
+
+    /// Save the open chat as a new conversation. A failed save writes nothing,
+    /// so a retry cannot make it appear twice.
+    pub fn save_conversation(&self, title: &str, messages: &[Message]) -> anyhow::Result<()> {
+        self.with_db(|c| history::add(c, title, messages)).map(drop)
+    }
+
+    pub fn delete_conversation(&self, id: i64) -> anyhow::Result<()> {
+        self.with_db(|c| history::delete(c, id))
+    }
+
+    /// Notes, oldest first
+    pub fn notes(&self) -> anyhow::Result<Vec<Note>> {
+        self.with_db(|c| notes::list(c))
+    }
+
+    pub fn add_note(&self, title: &str, body: &str) -> anyhow::Result<i64> {
+        self.with_db(|c| notes::add(c, title, body))
+    }
+
+    pub fn update_note(&self, id: i64, title: &str, body: &str) -> anyhow::Result<()> {
+        self.with_db(|c| notes::update(c, id, title, body))
+    }
+
+    pub fn delete_note(&self, id: i64) -> anyhow::Result<()> {
+        self.with_db(|c| notes::delete(c, id))
+    }
+
+    fn with_db<R>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        match &mut *self.0.db.borrow_mut() {
+            Ok(conn) => f(conn),
+            Err(e) => anyhow::bail!("{e}"),
+        }
     }
 
     fn cancel_timer(&self) {
@@ -144,7 +185,10 @@ mod tests {
 
     fn store_in(dir: &tempfile::TempDir) -> (Store, PathBuf) {
         let path = dir.path().join("settings.json");
-        (Store::open(path.clone(), dir.path().join("history")), path)
+        (
+            Store::open(path.clone(), &dir.path().join("shaya.db")),
+            path,
+        )
     }
 
     #[test]
@@ -223,35 +267,17 @@ mod tests {
         assert_eq!(saved.settings.groq.api_key, "key");
     }
 
-    fn conversation_files(
-        dir: &tempfile::TempDir,
-    ) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
-        let mut files: Vec<_> = fs::read_dir(dir.path().join("history"))
-            .unwrap()
-            .map(|e| {
-                let path = e.unwrap().path();
-                let modified = fs::metadata(&path).unwrap().modified().unwrap();
-                (path.clone(), fs::read(&path).unwrap(), modified)
-            })
-            .collect();
-        files.sort();
-        files
-    }
-
     #[test]
     fn saving_settings_leaves_conversations_alone() {
         let _context = main_context();
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_in(&dir);
-        store
-            .save_conversation("chat".to_string(), Vec::new())
-            .unwrap();
-        let before = conversation_files(&dir);
+        store.save_conversation("chat", &[]).unwrap();
 
         store.update(|s| s.settings.dark_mode = false);
         store.flush();
 
-        assert_eq!(conversation_files(&dir), before);
+        assert_eq!(store.history().unwrap()[0].title, "chat");
         assert!(!fs::read_to_string(path).unwrap().contains("chat"));
     }
 
@@ -260,21 +286,32 @@ mod tests {
         let _context = main_context();
         let dir = tempfile::tempdir().unwrap();
         let (store, path) = store_in(&dir);
-        store
-            .save_conversation("kept".to_string(), Vec::new())
-            .unwrap();
+        store.save_conversation("kept", &[]).unwrap();
         drop(store);
         fs::write(&path, "{ broken").unwrap();
-        fs::write(dir.path().join("history/1.json"), "{ broken").unwrap();
 
         let (store, _) = store_in(&dir);
 
-        // Both failures reach the user.
-        assert_eq!(store.session().load_errors.len(), 2);
-        assert_eq!(store.history()[0].title, "kept");
-        store
-            .save_conversation("new".to_string(), Vec::new())
-            .unwrap();
-        assert_eq!(store.history().len(), 2);
+        assert_eq!(store.session().load_errors.len(), 1);
+        assert_eq!(store.history().unwrap()[0].title, "kept");
+        store.save_conversation("new", &[]).unwrap();
+        assert_eq!(store.history().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_unusable_database_is_reported_and_the_settings_still_work() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // A directory where the database file should be
+        fs::create_dir(dir.path().join("shaya.db")).unwrap();
+        let store = Store::open(path.clone(), &dir.path().join("shaya.db"));
+
+        assert_eq!(store.session().load_errors.len(), 1);
+        assert!(store.history().is_err());
+        assert!(store.save_conversation("chat", &[]).is_err());
+        store.update(|s| s.settings.dark_mode = false);
+        store.save_now().unwrap();
+        assert!(!StateFile::load(path).state.settings.dark_mode);
     }
 }

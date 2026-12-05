@@ -9,10 +9,12 @@
 pub mod api;
 pub mod audio;
 pub mod capture;
+pub mod db;
 pub mod history;
 pub mod live;
 pub mod lock;
 pub mod meeting;
 pub mod models;
+pub mod notes;
 pub mod state;
 pub mod utils;
