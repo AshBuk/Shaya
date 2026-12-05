@@ -9,8 +9,10 @@
 
 use super::capture::AudioRecorder;
 use super::listen::ListenRecorder;
-use crate::core::meeting::{Meeting, MeetingManager, MeetingStatus};
+use crate::core::db;
+use crate::core::meeting::{self, Meeting, MeetingStatus};
 use anyhow::{Context, Result, bail};
+use rusqlite::Connection;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -26,10 +28,10 @@ pub struct MeetingRecorder {
 
 impl MeetingRecorder {
     /// Start a new meeting recording
-    pub fn start(record_mic: bool) -> Result<Self> {
+    pub fn start(conn: &mut Connection, record_mic: bool) -> Result<Self> {
         let mut meeting = Meeting::new(record_mic);
-        let meeting_dir = MeetingManager::prepare_meeting_dir(&meeting.id)
-            .context("Failed to create meeting directory")?;
+        let meeting_dir =
+            meeting::prepare_dir(&meeting.dir).context("Failed to create meeting directory")?;
 
         // System audio recorder (monitor source)
         let mut system_recorder = ListenRecorder::new();
@@ -51,10 +53,9 @@ impl MeetingRecorder {
             None
         };
 
-        // Save initial metadata
-        MeetingManager::save(&meeting).context("Failed to save meeting metadata")?;
+        meeting.id = meeting::add(conn, &meeting).context("Failed to save the meeting")?;
 
-        tracing::info!("Meeting started: {} (mic: {})", meeting.id, record_mic);
+        tracing::info!("Meeting started: {} (mic: {})", meeting.dir, record_mic);
 
         Ok(Self {
             meeting,
@@ -66,7 +67,7 @@ impl MeetingRecorder {
 
     /// Stop recording and finalize meeting.
     /// A capture failure is recorded on the meeting so the user sees it.
-    pub fn stop(&mut self) -> Result<Meeting> {
+    pub fn stop(&mut self, conn: &mut Connection) -> Result<Meeting> {
         let mut problems: Vec<String> = self.meeting.last_error.take().into_iter().collect();
         if let Err(e) = self.system_recorder.stop() {
             problems.push(format!("System audio: {e:#}"));
@@ -77,16 +78,21 @@ impl MeetingRecorder {
             problems.push(format!("Microphone: {e:#}"));
         }
 
-        // Update meeting metadata
         self.meeting.last_error = (!problems.is_empty()).then(|| problems.join("; "));
         self.meeting.duration_secs = self.started_at.elapsed().as_secs();
         self.meeting.status = MeetingStatus::Completed;
 
-        MeetingManager::save(&self.meeting).context("Failed to save meeting")?;
+        let stopped = &self.meeting;
+        meeting::update(conn, stopped.id, |m| {
+            m.last_error.clone_from(&stopped.last_error);
+            m.duration_secs = stopped.duration_secs;
+            m.status = stopped.status;
+        })
+        .context("Failed to save the meeting")?;
 
         tracing::info!(
             "Meeting stopped: {} ({}s)",
-            self.meeting.id,
+            self.meeting.dir,
             self.meeting.duration_secs
         );
 
@@ -110,9 +116,14 @@ impl MeetingRecorder {
 }
 
 impl Drop for MeetingRecorder {
+    /// Recording stopped without [`MeetingRecorder::stop`], at exit: save it through a
+    /// connection of its own, or the next start reports the meeting as interrupted.
     fn drop(&mut self) {
         if self.is_recording() {
-            let _ = self.stop();
+            let saved = db::open(&db::default_path()).and_then(|mut conn| self.stop(&mut conn));
+            if let Err(e) = saved {
+                tracing::error!("Failed to save the meeting at exit: {e:#}");
+            }
         }
     }
 }
@@ -120,19 +131,13 @@ impl Drop for MeetingRecorder {
 /// Create OPUS copies for playback and long-term storage.
 /// Source WAVs stay until transcription succeeds: providers take WAV and can
 /// reject Opus, and only WAV can be split to fit the upload limit.
-/// Returns true if at least one file was converted.
-pub fn convert_meeting_to_opus(meeting_id: &str) -> bool {
-    let dir = MeetingManager::meeting_dir(meeting_id);
-    convert_wav_to_opus(&dir)
-}
-
-fn convert_wav_to_opus(dir: &Path) -> bool {
+pub fn convert_to_opus(dir: &Path) {
     let converter = find_converter();
     let converter = match converter {
         Some(c) => c,
         None => {
             tracing::warn!("No OPUS encoder found (install opus-tools or ffmpeg)");
-            return false;
+            return;
         }
     };
 
@@ -146,8 +151,6 @@ fn convert_wav_to_opus(dir: &Path) -> bool {
             Err(e) => tracing::warn!("Failed to create mixed.wav: {e:#}"),
         }
     }
-
-    let mut any_converted = false;
 
     for name in &["system.wav", "mic.wav", "mixed.wav"] {
         let wav_path = dir.join(name);
@@ -168,7 +171,6 @@ fn convert_wav_to_opus(dir: &Path) -> bool {
                     let _ = std::fs::remove_file(&wav_path);
                 }
                 tracing::info!("Converted {} to OPUS", name);
-                any_converted = true;
             }
             Err(e) => {
                 tracing::warn!("Failed to convert {name} to OPUS: {e:#}");
@@ -176,8 +178,6 @@ fn convert_wav_to_opus(dir: &Path) -> bool {
             }
         }
     }
-
-    any_converted
 }
 
 /// Encode under a temporary name, so a file at `opus` is always complete:
