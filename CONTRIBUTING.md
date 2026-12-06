@@ -43,7 +43,7 @@ Screenshots use the tool of the desktop:
 | KDE | X11 | `spectacle -r` | `spectacle` |
 | Other | X11 | `gnome-screenshot` or `spectacle` | `gnome-screenshot`, `scrot` or `spectacle` |
 
-On GNOME Wayland both buttons open the GNOME screenshot dialog through the portal, where the user picks the screen, a window or an area.
+On GNOME Wayland both buttons open the GNOME screenshot dialog through the portal, where the user picks the screen, a window or an area. A screenshot an agent asks for over MCP takes the whole screen without that dialog, since the user has already allowed it in Shaya.
 
 ## Running and debugging
 
@@ -52,6 +52,26 @@ On GNOME Wayland both buttons open the GNOME screenshot dialog through the porta
 Only one instance runs at a time: starting the binary again shows or hides the window. To stop it, run `pkill -f shaya`.
 
 To start from a clean state, remove `~/.config/shaya` and `~/.local/share/shaya`. This also deletes your API keys and history.
+
+## Where Shaya keeps its files
+
+| What | Where |
+|---|---|
+| Settings, API keys, prompts | `$XDG_CONFIG_HOME/shaya/settings.json` |
+| Projects, conversations, notes, meeting transcripts and analysis, memory, the search index | `$XDG_DATA_HOME/shaya/shaya.db`, with `-wal` and `-shm` beside it |
+| Meeting audio | `$XDG_DATA_HOME/shaya/meetings/`, one directory per meeting |
+| Lock, capture socket, temporary audio and screenshots, debug log | `$XDG_RUNTIME_DIR/shaya/`, or `~/.cache/shaya` without `XDG_RUNTIME_DIR` |
+
+Directories are created with mode `0700` and files with user text with `0600`. The overlay and every `shaya mcp` process open the database on their own; SQLite in WAL mode orders their writes.
+
+To try a change without touching your own data, point the variables at a scratch directory. The overlay and `shaya mcp` started with the same values share that database and capture socket. The Wayland socket is found through `XDG_RUNTIME_DIR`, so give its full path first; recording audio still needs your own `XDG_RUNTIME_DIR`.
+
+```bash
+export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY
+export XDG_DATA_HOME=/tmp/shaya-test/data XDG_CONFIG_HOME=/tmp/shaya-test/config XDG_RUNTIME_DIR=/tmp/shaya-test/run
+mkdir -p -m 700 $XDG_RUNTIME_DIR
+./target/release/shaya
+```
 
 ## Before a pull request
 

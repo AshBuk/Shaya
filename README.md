@@ -92,7 +92,7 @@ claude mcp add shaya -- shaya mcp
 codex mcp add shaya-work -- shaya mcp --project Work
 ```
 
-Without `--project` the server reads Personal, and `--include-personal` adds Personal to the named projects. Access is checked on every call, so turning it off takes effect at once. The agent may send what it reads to its AI provider.
+Checked with Claude Code 2.1.337 and Codex 0.174.0. Without `--project` the server reads Personal, and `--include-personal` adds Personal to the named projects. Access is checked on every call, so turning it off takes effect at once. The agent may send what it reads to its AI provider.
 
 ## ✦ Installation
 
