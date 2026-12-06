@@ -9,6 +9,7 @@
 pub mod chat;
 pub mod history;
 pub mod meetings;
+pub mod memory;
 pub mod notes;
 pub mod prompts;
 pub mod settings;

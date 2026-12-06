@@ -707,6 +707,27 @@ fn project_row(store: &Store, project: Project) -> adw::ExpanderRow {
     });
     row.add_row(&access);
 
+    let capture = switch_row(
+        "Screenshots Without Asking",
+        "Agents get a screenshot at once; Shaya shows a notice each time",
+        project.capture_access,
+    );
+    let store_c = store.clone();
+    let reverting = Cell::new(false);
+    capture.connect_active_notify(move |switch| {
+        let on = switch.is_active();
+        if reverting.get() {
+            return;
+        }
+        if let Err(e) = store_c.set_capture_access(id, on) {
+            reverting.set(true);
+            switch.set_active(!on);
+            reverting.set(false);
+            super::show_error(switch, "Screenshot permission not changed", &e);
+        }
+    });
+    row.add_row(&capture);
+
     for (client, title) in [("claude", "Claude Code"), ("codex", "Codex")] {
         let command = crate::mcp::add_command(client, &project);
         let line = adw::ActionRow::new();

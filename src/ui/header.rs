@@ -129,7 +129,7 @@ fn build_project_picker(stack: &adw::ViewStack, store: &Store) -> gtk4::DropDown
             let section = stack.visible_child_name();
             let uses_project = matches!(
                 section.as_deref(),
-                Some("chat" | "meetings" | "history" | "notes")
+                Some("chat" | "meetings" | "history" | "memory" | "notes")
             );
             picker.set_visible(uses_project && ids.borrow().len() > 1);
         }

@@ -23,27 +23,8 @@ use std::cell::Cell;
 pub fn init(window: &ApplicationWindow, settings: &Settings) {
     use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-    // Early check: is this even Wayland?
-    let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
-    if session_type != "wayland" {
-        tracing::warn!("Not running on Wayland (XDG_SESSION_TYPE={})", session_type);
-        tracing::warn!("Stealth mode requires Wayland with wlr-layer-shell support");
-        apply_fallback(window);
-        return;
-    }
-
-    // Check desktop environment - GNOME doesn't support wlr-layer-shell
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if desktop.to_lowercase().contains("gnome") {
-        tracing::warn!("Running on GNOME - layer-shell unavailable");
-        tracing::info!("Tip: Share a specific window (not entire screen) for pseudo-stealth");
-        apply_fallback(window);
-        return;
-    }
-
-    // Check if layer-shell is supported
-    if !gtk4_layer_shell::is_supported() {
-        tracing::warn!("Layer-shell not supported by compositor");
+    if let Some(reason) = unsupported() {
+        tracing::warn!("{reason}; stealth mode requires Wayland with wlr-layer-shell support");
         apply_fallback(window);
         return;
     }
@@ -74,6 +55,54 @@ pub fn init(window: &ApplicationWindow, settings: &Settings) {
     window.set_namespace(Some("shaya-stealth"));
 
     tracing::info!("Stealth mode enabled (layer-shell: Overlay, keyboard=OnDemand)");
+}
+
+/// Why layer-shell cannot be used here, `None` when it can
+#[cfg(target_os = "linux")]
+fn unsupported() -> Option<String> {
+    let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    if session_type != "wayland" {
+        return Some(format!(
+            "Not running on Wayland (XDG_SESSION_TYPE={session_type})"
+        ));
+    }
+    // GNOME does not implement wlr-layer-shell
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if desktop.to_lowercase().contains("gnome") {
+        return Some("Running on GNOME, which has no layer-shell".to_owned());
+    }
+    if !gtk4_layer_shell::is_supported() {
+        return Some("The compositor does not support layer-shell".to_owned());
+    }
+    None
+}
+
+/// Put a small window of Shaya's at the top centre, above other windows.
+/// With `focus` it takes the keyboard when clicked, without it never. Returns
+/// false where layer-shell is unavailable, and the window stays a normal one.
+#[cfg(target_os = "linux")]
+pub fn init_popup(window: &gtk4::Window, focus: bool) -> bool {
+    use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+
+    if unsupported().is_some() {
+        return false;
+    }
+    window.init_layer_shell();
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(if focus {
+        KeyboardMode::OnDemand
+    } else {
+        KeyboardMode::None
+    });
+    window.set_anchor(Edge::Top, true);
+    window.set_margin(Edge::Top, 48);
+    window.set_namespace(Some("shaya-stealth"));
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn init_popup(_window: &gtk4::Window, _focus: bool) -> bool {
+    false
 }
 
 /// Part of the window that has to stay on screen

@@ -40,8 +40,11 @@ hound = "3.5.1"
 base64 = "0.22"
 libc = "0.2"
 
+# One answer from a GTK callback to the future that waits for it
+futures-channel = "0.3"
+
 # Unix signals for single-instance
-nix = { version = "0.29", features = ["signal"] }
+nix = { version = "0.29", features = ["signal", "user"] }
 
 # Date/time formatting
 chrono = { version = "0.4", features = ["serde"] }
@@ -55,7 +58,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # MCP server for `shaya mcp`; Tokio runs only in that process
 rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"] }
 schemars = "1"
-tokio = { version = "1.54", features = ["rt"] }
+tokio = { version = "1.54", features = ["rt", "net", "io-util", "time", "macros"] }
 
 [dev-dependencies]
 tempfile = "3"

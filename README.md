@@ -36,8 +36,9 @@ https://github.com/user-attachments/assets/f784e2ab-19d0-4e37-95b7-e8a60eb7ab86
 | **Prompt Library** | Manage and switch system prompts for different scenarios |
 | **Notes** | Markdown notes with live preview, stored with the rest of your text |
 | **Conversation History** | Browse, continue, or delete past sessions |
-| **Projects** | Conversations, meetings and notes belong to a project chosen in the header |
-| **MCP for Agents** | Claude Code, Codex Antigravity and other MCP clients search and read your conversations, meetings and notes |
+| **Projects** | Conversations, meetings, notes and memory belong to a project chosen in the header |
+| **Memory** | Agents propose decisions, preferences and facts; only what you accept becomes memory |
+| **MCP for Agents** | Claude Code, Codex, Antigravity and other MCP clients search your conversations, meetings, notes and memory, propose entries and take a screenshot with your permission |
 | **Appearance** | Adjustable opacity, light/dark theme |
 | **Quick Toggle** | Running `shaya` again shows or hides the window, see [OVERLAY_GUIDE](docs/OVERLAY_GUIDE.md#toggle-shortcut) |
 | **Privacy** | BYOK (bring your own key): no account and no Shaya servers. Requests go directly to the provider you choose or to a server you run, everything else stays on your machine |
@@ -72,7 +73,17 @@ Screenshots reach a local model when it reads images. For llama.cpp that means a
 
 ## Agents over MCP
 
-`shaya mcp` runs Shaya as an MCP server on stdin and stdout. The agent starts it, and the overlay does not need to be running. It has three read-only tools: `context_search` finds words in conversations, meeting transcripts, meeting analysis and notes, `context_read` opens a source by its ID, and `context_list` lists sources by date.
+`shaya mcp` runs Shaya as an MCP server on stdin and stdout. The agent starts it. Its tools:
+
+| Tool | What it does |
+|---|---|
+| `context_search` | Finds words in conversations, meeting transcripts and analysis, notes and memory |
+| `context_read` | Opens a source by its ID |
+| `context_list` | Lists sources by date |
+| `memory_propose` | Proposes a memory entry, or a change to one against the revision the agent read |
+| `capture_screen` | Takes a screenshot through the running overlay |
+
+Search, reading and proposals work without the overlay. A proposal waits in the Memory section, where you accept, edit or reject it; search marks it as proposed until then. The first screenshot of a project asks you: once, until Shaya restarts, or always for the project. After that Shaya shows a short notice on every capture. Settings, Projects takes the permanent permission back.
 
 An agent reads a project only while its MCP access is on. Turn it on in Settings, Projects, and copy the command for your client from the same place, for example:
 

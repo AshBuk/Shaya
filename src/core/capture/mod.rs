@@ -11,6 +11,8 @@
 //! - Sway: Shaya WILL appear in screenshots (no layer filtering support)
 //! - Selection UI (slurp overlay): whether a screen share shows it depends on the compositor
 
+pub mod socket;
+
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use gtk4::gio;
@@ -118,6 +120,31 @@ fn read_and_encode(path: &Path) -> Result<Screenshot> {
 
     Ok(Screenshot {
         base64_data: B64.encode(&image_data),
+        mime_type: "image/png".to_string(),
+    })
+}
+
+/// The screenshot as PNG at most `edge` pixels on its long side. A smaller one
+/// comes back as it is.
+pub fn shrink(screenshot: Screenshot, edge: i32) -> Result<Screenshot> {
+    use gtk4::gdk_pixbuf::{InterpType, Pixbuf};
+
+    let bytes = glib::Bytes::from_owned(B64.decode(&screenshot.base64_data)?);
+    let image = Pixbuf::from_stream(
+        &gio::MemoryInputStream::from_bytes(&bytes),
+        gio::Cancellable::NONE,
+    )?;
+    let (width, height) = (image.width(), image.height());
+    let long = width.max(height);
+    if long <= edge {
+        return Ok(screenshot);
+    }
+    let scaled = |side: i32| (i64::from(side) * i64::from(edge) / i64::from(long)).max(1) as i32;
+    let image = image
+        .scale_simple(scaled(width), scaled(height), InterpType::Bilinear)
+        .context("Not enough memory to scale the screenshot")?;
+    Ok(Screenshot {
+        base64_data: B64.encode(image.save_to_bufferv("png", &[])?),
         mime_type: "image/png".to_string(),
     })
 }

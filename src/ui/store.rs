@@ -175,6 +175,19 @@ impl Store {
         self.with_db(|c| projects::set_mcp_access(c, id, on))
     }
 
+    /// From Settings, whose switch already shows the change
+    pub fn set_capture_access(&self, id: i64, on: bool) -> anyhow::Result<()> {
+        self.with_db(|c| projects::set_capture_access(c, id, on))
+    }
+
+    /// Let agents take screenshots in project `id` without asking, from the
+    /// screenshot question; Settings shows it at once
+    pub fn allow_capture(&self, id: i64) -> anyhow::Result<()> {
+        self.set_capture_access(id, true)?;
+        self.projects_changed();
+        Ok(())
+    }
+
     /// Call `f` whenever the current project or the list of projects changes
     pub fn connect_projects_changed(&self, f: impl Fn() + 'static) {
         self.0.on_projects.borrow_mut().push(Rc::new(f));

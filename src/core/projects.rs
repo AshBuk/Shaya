@@ -4,8 +4,8 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! Projects: every conversation, meeting and note belongs to one. MCP clients
-//! read only projects with MCP access turned on.
+//! Projects: every conversation, meeting, note and memory entry belongs to one.
+//! MCP clients read only projects with MCP access turned on.
 
 use crate::core::db;
 use anyhow::{Result, bail};
@@ -16,18 +16,22 @@ pub struct Project {
     pub id: i64,
     pub name: String,
     pub mcp_access: bool,
+    /// Agents get a screenshot without asking the user first
+    pub capture_access: bool,
 }
 
 /// Personal first, then the others by name
 pub fn list(conn: &Connection) -> Result<Vec<Project>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, mcp_access FROM project ORDER BY id != ?1, name COLLATE NOCASE",
+        "SELECT id, name, mcp_access, capture_access FROM project
+         ORDER BY id != ?1, name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([db::PERSONAL], |r| {
         Ok(Project {
             id: r.get(0)?,
             name: r.get(1)?,
             mcp_access: r.get(2)?,
+            capture_access: r.get(3)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -63,6 +67,16 @@ pub fn set_mcp_access(conn: &mut Connection, id: i64, on: bool) -> Result<()> {
     })
 }
 
+pub fn set_capture_access(conn: &mut Connection, id: i64, on: bool) -> Result<()> {
+    db::write(conn, |tx| {
+        tx.execute(
+            "UPDATE project SET capture_access = ?2 WHERE id = ?1",
+            params![id, on],
+        )?;
+        Ok(())
+    })
+}
+
 /// Delete an empty project. Personal stays, and a project with material is
 /// refused, so nothing is lost or moved without the user.
 pub fn delete(conn: &mut Connection, id: i64) -> Result<()> {
@@ -73,12 +87,15 @@ pub fn delete(conn: &mut Connection, id: i64) -> Result<()> {
         let used: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM conversation WHERE project = ?1)
                  OR EXISTS (SELECT 1 FROM meeting WHERE project = ?1)
-                 OR EXISTS (SELECT 1 FROM note WHERE project = ?1)",
+                 OR EXISTS (SELECT 1 FROM note WHERE project = ?1)
+                 OR EXISTS (SELECT 1 FROM memory WHERE project = ?1)",
             [id],
             |r| r.get(0),
         )?;
         if used {
-            bail!("The project still has conversations, meetings or notes. Delete them first.");
+            bail!(
+                "The project still has conversations, meetings, notes or memory. Delete them first."
+            );
         }
         tx.execute("DELETE FROM project WHERE id = ?1", [id])?;
         Ok(())

@@ -41,7 +41,8 @@ const SCHEMA: &str = "
 CREATE TABLE project (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
-    mcp_access INTEGER NOT NULL DEFAULT 0
+    mcp_access INTEGER NOT NULL DEFAULT 0,
+    capture_access INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 INSERT INTO project (id, name) VALUES (1, 'Personal');
 
@@ -170,6 +171,42 @@ END;
 CREATE TRIGGER meeting_search_delete AFTER DELETE ON meeting BEGIN
     DELETE FROM search WHERE rowid IN ((old.id << 3) | 4, (old.id << 3) | 6);
 END;
+
+CREATE TABLE memory (
+    id INTEGER PRIMARY KEY,
+    project INTEGER NOT NULL REFERENCES project (id),
+    kind TEXT NOT NULL CHECK (kind IN ('decision', 'preference', 'fact', 'open_question')),
+    body TEXT NOT NULL,
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1,
+    source TEXT,
+    author TEXT NOT NULL,
+    replaces INTEGER REFERENCES memory (id) ON DELETE CASCADE,
+    base_revision INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE memory_revision (
+    memory INTEGER NOT NULL REFERENCES memory (id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author TEXT NOT NULL,
+    changed_at INTEGER NOT NULL,
+    PRIMARY KEY (memory, revision)
+) STRICT;
+
+CREATE TRIGGER memory_search_insert AFTER INSERT ON memory BEGIN
+    INSERT INTO search (rowid, body, kind, project)
+    VALUES ((new.id << 3) | 7, new.body, 7, new.project);
+END;
+CREATE TRIGGER memory_search_update AFTER UPDATE OF body, project ON memory BEGIN
+    UPDATE search SET body = new.body, project = new.project WHERE rowid = (new.id << 3) | 7;
+END;
+CREATE TRIGGER memory_search_delete AFTER DELETE ON memory BEGIN
+    DELETE FROM search WHERE rowid = (old.id << 3) | 7;
+END;
 ";
 
 /// What a search hit points to. The value is stored in the `search` rowid and
@@ -187,6 +224,8 @@ pub enum Kind {
     Conversation = 5,
     /// The title of a meeting
     Meeting = 6,
+    /// A memory entry, proposed or confirmed. The last code [`KIND_BITS`] hold.
+    Memory = 7,
 }
 
 impl Kind {
@@ -198,6 +237,7 @@ impl Kind {
             4 => Some(Self::Analysis),
             5 => Some(Self::Conversation),
             6 => Some(Self::Meeting),
+            7 => Some(Self::Memory),
             _ => None,
         }
     }
@@ -291,6 +331,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     })
 }
 
+/// Changes when another connection, in this process or another, commits a
+/// write. A write on `conn` itself leaves it as it was.
+pub fn data_version(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+}
+
 /// One search result
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -312,8 +358,8 @@ pub struct Query<'a> {
     pub kinds: &'a [Kind],
     pub projects: &'a [i64],
     /// Only sources dated in this range, Unix milliseconds: conversation text by
-    /// the conversation start, a note by its last change, meeting text by the
-    /// meeting start
+    /// the conversation start, a note and a memory entry by their last change,
+    /// meeting text by the meeting start
     pub dates: Option<Range<i64>>,
 }
 
@@ -326,11 +372,17 @@ const SOURCE_TIME: &str = "CASE
                         WHERE s.id = search.rowid >> 3)
     WHEN kind IN (4, 6) THEN (SELECT started_at FROM meeting WHERE id = search.rowid >> 3)
     WHEN kind = 5 THEN (SELECT created_at FROM conversation WHERE id = search.rowid >> 3)
+    WHEN kind = 7 THEN (SELECT updated_at FROM memory WHERE id = search.rowid >> 3)
 END";
 
-/// The hits for `query` at `ranks`, best first, each with about `snippet_chars`
-/// characters of text. A word shorter than three characters cannot use the
-/// trigram index and is matched by a scan.
+/// Sorts proposed memory entries after everything else: the user has not
+/// confirmed them yet
+const PROPOSED_LAST: &str =
+    "kind = 7 AND NOT (SELECT confirmed FROM memory WHERE id = search.rowid >> 3)";
+
+/// The hits for `query` at `ranks`, best first and proposed memory entries last,
+/// each with about `snippet_chars` characters of text. A word shorter than three
+/// characters cannot use the trigram index and is matched by a scan.
 pub fn search(
     conn: &Connection,
     query: &Query,
@@ -385,11 +437,14 @@ pub fn search(
         sql.push_str(&format!(" AND ({SOURCE_TIME}) BETWEEN ? AND ?"));
         values.extend([dates.start.into(), (dates.end - 1).into()]);
     }
-    sql.push_str(if long.is_empty() {
-        " ORDER BY rowid DESC"
-    } else {
-        " ORDER BY rank"
-    });
+    sql.push_str(&format!(
+        " ORDER BY {PROPOSED_LAST}, {}",
+        if long.is_empty() {
+            "rowid DESC"
+        } else {
+            "rank"
+        }
+    ));
     sql.push_str(" LIMIT ? OFFSET ?");
     values.extend([(ranks.len() as i64).into(), (ranks.start as i64).into()]);
 

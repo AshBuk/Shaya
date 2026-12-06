@@ -4,11 +4,13 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! What an agent reads from Shaya: search over conversations, meeting text and
-//! notes, a source opened by its ID, and sources listed by date. Replies are
-//! text for a model. Every operation takes the projects it may see, and a
-//! source of another project is reported like one that does not exist.
+//! What an agent reads from Shaya and proposes to it: search over conversations,
+//! meeting text, notes and memory, a source opened by its ID, sources listed by
+//! date, and memory proposals. Replies are text for a model. Every operation
+//! takes the projects it may see, and a source of another project is reported
+//! like one that does not exist.
 
+use crate::core::memory::{self, Entry, Proposed};
 use crate::core::{db, meeting};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Days, Local, NaiveDate, NaiveDateTime, TimeZone};
@@ -35,14 +37,20 @@ pub enum Source {
     Conversations,
     Meetings,
     Notes,
+    Memory,
 }
 
 impl Source {
     /// `chosen` without repeats, every kind when it is empty
     fn pick(chosen: &[Self]) -> impl Iterator<Item = Self> {
-        [Self::Conversations, Self::Meetings, Self::Notes]
-            .into_iter()
-            .filter(move |s| chosen.is_empty() || chosen.contains(s))
+        [
+            Self::Conversations,
+            Self::Meetings,
+            Self::Notes,
+            Self::Memory,
+        ]
+        .into_iter()
+        .filter(move |s| chosen.is_empty() || chosen.contains(s))
     }
 
     fn kinds(self) -> &'static [db::Kind] {
@@ -50,6 +58,7 @@ impl Source {
             Self::Conversations => &[db::Kind::Conversation, db::Kind::Message],
             Self::Meetings => &[db::Kind::Meeting, db::Kind::Segment, db::Kind::Analysis],
             Self::Notes => &[db::Kind::Note],
+            Self::Memory => &[db::Kind::Memory],
         }
     }
 }
@@ -63,6 +72,7 @@ pub enum Ref {
     /// A line of a meeting transcript
     Segment(i64),
     Note(i64),
+    Memory(i64),
 }
 
 impl fmt::Display for Ref {
@@ -73,6 +83,7 @@ impl fmt::Display for Ref {
             Self::Meeting(id) => ("meeting", id),
             Self::Segment(id) => ("segment", id),
             Self::Note(id) => ("note", id),
+            Self::Memory(id) => ("memory", id),
         };
         write!(f, "{kind}:{id}")
     }
@@ -84,7 +95,7 @@ impl FromStr for Ref {
     fn from_str(text: &str) -> Result<Self> {
         let invalid = || {
             anyhow!(
-                "{text:?} is not an ID. IDs look like conversation:3, message:12, meeting:2, segment:40 or note:5."
+                "{text:?} is not an ID. IDs look like conversation:3, message:12, meeting:2, segment:40, note:5 or memory:4."
             )
         };
         let (kind, id) = text.trim().split_once(':').ok_or_else(invalid)?;
@@ -95,6 +106,7 @@ impl FromStr for Ref {
             "meeting" => Self::Meeting(id),
             "segment" => Self::Segment(id),
             "note" => Self::Note(id),
+            "memory" => Self::Memory(id),
             _ => return Err(invalid()),
         })
     }
@@ -201,6 +213,9 @@ pub fn search(
 fn origin(conn: &Connection, hit: &db::Hit) -> Result<Option<String>> {
     let id = hit.id;
     let row = match hit.kind {
+        db::Kind::Memory => {
+            return Ok(memory::get(conn, id)?.map(|e| format!("[memory:{id}] {}", summary(&e))));
+        }
         db::Kind::Message => conn
             .prepare_cached(
                 "SELECT c.id, c.title, c.created_at, m.role
@@ -355,6 +370,16 @@ pub fn read(
                 body,
             )
         }
+        Ref::Memory(id) => {
+            let entry = memory::get(conn, id)?
+                .filter(|e| visible(e.project))
+                .ok_or_else(missing)?;
+            let mut header = format!("{source} {}", summary(&entry));
+            if let Some(origin) = &entry.source {
+                write!(header, " · source {origin}")?;
+            }
+            (header, entry.body)
+        }
         Ref::Note(id) => conn
             .query_row(
                 "SELECT project, title, updated_at, body FROM note WHERE id = ?1",
@@ -377,6 +402,130 @@ pub fn read(
             .ok_or_else(missing)?,
     };
     Ok(format!("{header}\n\n{}", page(&body, offset, max_chars)?))
+}
+
+/// Kind, status, revision and date of a memory entry, for a model
+fn summary(entry: &Entry) -> String {
+    let changed = time(entry.updated_at);
+    let kind = entry.kind.as_str();
+    match entry.replaces {
+        _ if entry.confirmed => format!(
+            "{kind} · confirmed · revision {} · {changed}",
+            entry.revision
+        ),
+        Some((target, revision)) => format!(
+            "{kind} · proposed by {} as a change to memory:{target} at revision {revision} · {changed}",
+            entry.author
+        ),
+        None => format!("{kind} · proposed by {} · {changed}", entry.author),
+    }
+}
+
+/// The project of a source, `None` when it does not exist
+pub fn project_of(conn: &Connection, source: Ref) -> Result<Option<i64>> {
+    let (sql, id) = match source {
+        Ref::Conversation(id) => ("SELECT project FROM conversation WHERE id = ?1", id),
+        Ref::Message(id) => (
+            "SELECT c.project FROM message m JOIN conversation c ON c.id = m.conversation
+             WHERE m.id = ?1",
+            id,
+        ),
+        Ref::Meeting(id) => ("SELECT project FROM meeting WHERE id = ?1", id),
+        Ref::Segment(id) => (
+            "SELECT mt.project FROM segment s JOIN meeting mt ON mt.id = s.meeting
+             WHERE s.id = ?1",
+            id,
+        ),
+        Ref::Note(id) => ("SELECT project FROM note WHERE id = ?1", id),
+        Ref::Memory(id) => ("SELECT project FROM memory WHERE id = ?1", id),
+    };
+    Ok(conn
+        .prepare_cached(sql)?
+        .query_row([id], |r| r.get(0))
+        .optional()?)
+}
+
+/// A memory entry as an agent proposes it
+#[derive(Deserialize, JsonSchema)]
+pub struct Proposal {
+    /// One self-contained statement in the user's language, such as "We store all text in
+    /// SQLite; audio stays in files." At most 2000 characters.
+    pub text: String,
+    pub kind: memory::Kind,
+    /// The ID of the source it rests on, from context_search or context_read, such as segment:40.
+    pub source: Option<String>,
+    /// To change a confirmed entry: its ID, such as memory:4.
+    pub replaces: Option<String>,
+    /// With replaces: the revision of the entry you read.
+    pub revision: Option<u32>,
+}
+
+/// Record a proposal by `author`. It goes to the project of the entry it
+/// changes, or of its source, or else to the first of `projects`.
+pub fn propose(
+    conn: &mut Connection,
+    projects: &[i64],
+    author: &str,
+    proposal: Proposal,
+) -> Result<String> {
+    let missing = |source: Ref| anyhow!("{source} does not exist. Search again for current IDs.");
+    let source = proposal.source.as_deref().map(str::parse).transpose()?;
+    let source_project = match source {
+        Some(source) => Some(
+            project_of(conn, source)?
+                .filter(|p| projects.contains(p))
+                .ok_or_else(|| missing(source))?,
+        ),
+        None => None,
+    };
+    let replaces = match (proposal.replaces.as_deref(), proposal.revision) {
+        (None, _) => None,
+        (Some(_), None) => bail!("Give the revision of the entry you read with `replaces`."),
+        (Some(id), Some(_)) => {
+            let Ref::Memory(id) = id.parse()? else {
+                bail!("`replaces` takes a memory ID, such as memory:4.");
+            };
+            let target = memory::get(conn, id)?
+                .filter(|e| projects.contains(&e.project))
+                .ok_or_else(|| missing(Ref::Memory(id)))?;
+            if !target.confirmed {
+                bail!("memory:{id} is itself a proposal; only a confirmed entry can be changed.");
+            }
+            Some(target)
+        }
+    };
+    let project = replaces
+        .as_ref()
+        .map(|e| e.project)
+        .or(source_project)
+        .or(projects.first().copied())
+        .ok_or_else(|| anyhow!("No project is open to this connection."))?;
+    let proposed = memory::propose(
+        conn,
+        &memory::Proposal {
+            project,
+            kind: proposal.kind,
+            body: &proposal.text,
+            source: source.map(|s| s.to_string()),
+            replaces: replaces
+                .zip(proposal.revision)
+                .map(|(e, r)| (e.id, r.into())),
+            author,
+        },
+    )?;
+    Ok(match proposed {
+        Proposed::New(id) => format!(
+            "Proposed as memory:{id}. The user confirms, edits or rejects it in Shaya; \
+             until then search shows it as proposed."
+        ),
+        Proposed::Same(e) if e.confirmed => {
+            format!("memory:{} already says this and is confirmed.", e.id)
+        }
+        Proposed::Same(e) => format!(
+            "memory:{} already proposes this and waits for the user.",
+            e.id
+        ),
+    })
 }
 
 /// The project and header line of a conversation
@@ -532,6 +681,11 @@ pub fn list(
                 "SELECT 'note', id, title, updated_at, length(body), NULL FROM note
                  WHERE project IN ({in_projects}) AND updated_at BETWEEN ?1 AND ?2"
             ),
+            Source::Memory => format!(
+                "SELECT 'memory', id, substr(body, 1, 80), updated_at, revision,
+                        iif(confirmed, 'confirmed', 'proposed') FROM memory
+                 WHERE project IN ({in_projects}) AND updated_at BETWEEN ?1 AND ?2"
+            ),
         })
         .collect();
     let sql = format!("{} ORDER BY 4 DESC LIMIT ?3", parts.join(" UNION ALL "));
@@ -558,6 +712,7 @@ pub fn list(
                 meeting::format_duration(size as u64),
                 status.unwrap_or_default()
             ),
+            "memory" => format!("{}, revision {size}", status.unwrap_or_default()),
             _ => format!("{size} characters"),
         };
         writeln!(out, "{kind}:{id} · {} · {title:?} · {size}", time(at))?;
@@ -657,6 +812,62 @@ mod tests {
         assert!(
             found.contains(&format!("[conversation:{chat}] title")),
             "{found}"
+        );
+    }
+
+    fn proposal(text: &str, source: Option<&str>) -> Proposal {
+        Proposal {
+            text: text.to_owned(),
+            kind: memory::Kind::Decision,
+            source: source.map(str::to_owned),
+            replaces: None,
+            revision: None,
+        }
+    }
+
+    #[test]
+    fn a_proposal_is_found_after_confirmed_memory_with_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        let (_, messages) = conversation(&mut conn, WORK, &["storage talk"]);
+        let both = [db::PERSONAL, WORK];
+        let source = format!("message:{}", messages[0]);
+
+        let reply = propose(
+            &mut conn,
+            &both,
+            "agent",
+            proposal("storage: SQLite", Some(&source)),
+        );
+        assert!(reply.unwrap().starts_with("Proposed as memory:1."));
+        propose(&mut conn, &both, "agent", proposal("storage: files", None)).unwrap();
+        memory::accept(&mut conn, 2, memory::Kind::Decision, "storage: files").unwrap();
+
+        let found = search(&conn, &[WORK], "storage", &[Source::Memory], None, 0..10).unwrap();
+        assert!(
+            found.starts_with("[memory:1] decision · proposed by agent"),
+            "{found}"
+        );
+        let found = search(&conn, &both, "storage", &[Source::Memory], None, 0..10).unwrap();
+        assert!(
+            found.starts_with("[memory:2] decision · confirmed · revision 1"),
+            "{found}"
+        );
+
+        let read_back = read(&conn, &[WORK], Ref::Memory(1), None, 0, 1000).unwrap();
+        assert!(
+            read_back.contains(&format!("source {source}")),
+            "{read_back}"
+        );
+        let error = propose(
+            &mut conn,
+            &[db::PERSONAL],
+            "agent",
+            proposal("x", Some(&source)),
+        );
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            format!("{source} does not exist. Search again for current IDs.")
         );
     }
 

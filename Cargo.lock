@@ -1578,6 +1578,7 @@ dependencies = [
  "base64",
  "chrono",
  "dirs",
+ "futures-channel",
  "gtk4",
  "gtk4-layer-shell",
  "hound",

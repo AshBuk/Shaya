@@ -10,8 +10,10 @@
 //! - Chat View - AI interaction
 //! - Settings View - API keys, models
 //! - History View - Past conversations
+//! - Memory View - Entries agents propose and the user confirms
 //! - Prompts View - System prompts editor
 
+mod capture_requests;
 mod header;
 mod layer_shell;
 mod orbit;

@@ -15,6 +15,7 @@ pub mod history;
 pub mod live;
 pub mod lock;
 pub mod meeting;
+pub mod memory;
 pub mod models;
 pub mod notes;
 pub mod projects;
