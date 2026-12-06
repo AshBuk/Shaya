@@ -4,7 +4,7 @@
 pkgname=shaya
 pkgver=0.2.0
 pkgrel=1
-pkgdesc="Native AI assistant for Linux, built with Rust and GTK4"
+pkgdesc="AI overlay agent for Linux with a local memory"
 arch=('x86_64' 'aarch64')
 url="https://github.com/AshBuk/Shaya"
 license=('Apache-2.0')

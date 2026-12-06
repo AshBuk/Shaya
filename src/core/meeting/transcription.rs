@@ -131,8 +131,7 @@ fn transcribe_parts(
     let mut failures = Vec::new();
 
     for (index, part) in parts.iter().enumerate() {
-        let stem = part.path.file_stem().unwrap_or_default().to_string_lossy();
-        let cache = cache_dir.join(format!("{stem}.json"));
+        let cache = cache_of(part, cache_dir);
         let cached = fs::read(&cache)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Vec<SpeechSegment>>(&bytes).ok());
@@ -166,7 +165,21 @@ fn transcribe_parts(
             first
         );
     }
-    Ok(to_lines(spoken, multi_source))
+    let lines = to_lines(spoken, multi_source);
+    if lines.is_empty() {
+        // A retry asks again, perhaps with another model.
+        for part in parts {
+            let _ = fs::remove_file(cache_of(part, cache_dir));
+        }
+        bail!("No speech was recognized in the recording");
+    }
+    Ok(lines)
+}
+
+/// Where the result of `part` is kept until the transcript is saved
+fn cache_of(part: &Part, dir: &Path) -> PathBuf {
+    let stem = part.path.file_stem().unwrap_or_default().to_string_lossy();
+    dir.join(format!("{stem}.json"))
 }
 
 /// Order speech by time. A new line starts wherever the speech moves to another part;
@@ -296,6 +309,20 @@ mod tests {
 
         assert_eq!(render(&transcript), "one\ntwo");
         assert_eq!(*calls.borrow(), vec![first, second.clone(), second]);
+    }
+
+    #[test]
+    fn a_transcript_without_speech_fails_and_retry_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = touch(dir.path(), "system.wav");
+        let parts = [part(&audio, "system", 0.0)];
+
+        let silent = transcribe_parts(&parts, dir.path(), false, |_| Ok(said(0.0, " ")));
+        assert!(silent.is_err());
+
+        let transcript =
+            transcribe_parts(&parts, dir.path(), false, |_| Ok(said(0.0, "hello"))).unwrap();
+        assert_eq!(render(&transcript), "hello");
     }
 
     #[test]

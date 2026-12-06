@@ -31,14 +31,14 @@ pub struct Found {
     pub snippet: String,
 }
 
-/// Every conversation, oldest first
-pub fn conversations(conn: &Connection) -> Result<Vec<Conversation>> {
+/// The conversations of `project`, oldest first
+pub fn conversations(conn: &Connection, project: i64) -> Result<Vec<Conversation>> {
     let mut stmt = conn.prepare_cached(
         "SELECT c.id, c.title, c.created_at, count(m.id)
          FROM conversation c LEFT JOIN message m ON m.conversation = c.id
-         GROUP BY c.id ORDER BY c.created_at, c.id",
+         WHERE c.project = ?1 GROUP BY c.id ORDER BY c.created_at, c.id",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([project], |r| {
         Ok(Conversation {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -75,21 +75,30 @@ pub fn messages(conn: &Connection, id: i64) -> Result<Option<Vec<Message>>> {
     Ok(Some(messages))
 }
 
-/// Messages that contain every word of `query`, best first, in all projects
-pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Found>> {
-    let hits = db::search(
-        conn,
-        query,
-        &[db::Kind::Message],
-        &db::projects(conn)?,
-        limit,
-    )?;
-    let mut stmt = conn.prepare_cached(
+/// Characters of a message shown around the match in a search result
+const SNIPPET_CHARS: usize = 80;
+
+/// Conversations of `project` whose title or a message contains every word of
+/// `query`, best first
+pub fn search(conn: &Connection, project: i64, query: &str, limit: usize) -> Result<Vec<Found>> {
+    let query = db::Query {
+        words: query,
+        kinds: &[db::Kind::Message, db::Kind::Conversation],
+        projects: &[project],
+        dates: None,
+    };
+    let hits = db::search(conn, &query, SNIPPET_CHARS, 0..limit)?;
+    let mut by_message = conn.prepare_cached(
         "SELECT c.id, c.title FROM message m JOIN conversation c ON c.id = m.conversation
          WHERE m.id = ?1",
     )?;
+    let mut by_title = conn.prepare_cached("SELECT id, title FROM conversation WHERE id = ?1")?;
     let mut found = Vec::new();
     for hit in hits {
+        let stmt = match hit.kind {
+            db::Kind::Conversation => &mut by_title,
+            _ => &mut by_message,
+        };
         let row = stmt
             .query_row([hit.id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
@@ -105,11 +114,11 @@ pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Found>
 }
 
 /// Save a chat as a new conversation. Images are not saved.
-pub fn add(conn: &mut Connection, title: &str, messages: &[Message]) -> Result<i64> {
+pub fn add(conn: &mut Connection, project: i64, title: &str, messages: &[Message]) -> Result<i64> {
     db::write(conn, |tx| {
         tx.execute(
             "INSERT INTO conversation (project, title, created_at) VALUES (?1, ?2, ?3)",
-            params![db::PERSONAL, title, Utc::now().timestamp_millis()],
+            params![project, title, Utc::now().timestamp_millis()],
         )?;
         let id = tx.last_insert_rowid();
         let mut insert = tx.prepare_cached(
@@ -177,7 +186,7 @@ mod tests {
     }
 
     fn titles(conn: &Connection) -> Vec<String> {
-        conversations(conn)
+        conversations(conn, db::PERSONAL)
             .unwrap()
             .into_iter()
             .map(|c| c.title)
@@ -188,15 +197,22 @@ mod tests {
     fn conversations_are_listed_oldest_first_with_their_size() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db_in(&dir);
-        add(&mut conn, "first", &[message(Role::User, "a")]).unwrap();
         add(
             &mut conn,
+            db::PERSONAL,
+            "first",
+            &[message(Role::User, "a")],
+        )
+        .unwrap();
+        add(
+            &mut conn,
+            db::PERSONAL,
             "second",
             &[message(Role::User, "b"), message(Role::Assistant, "c")],
         )
         .unwrap();
 
-        let list = conversations(&db_in(&dir)).unwrap();
+        let list = conversations(&db_in(&dir), db::PERSONAL).unwrap();
         assert_eq!(titles(&conn), ["first", "second"]);
         assert_eq!(list[1].message_count, 2);
         assert!(list[0].created_at <= list[1].created_at);
@@ -216,7 +232,7 @@ mod tests {
             with_image,
             message(Role::Assistant, "seen"),
         ];
-        let id = add(&mut conn, "chat", &sent).unwrap();
+        let id = add(&mut conn, db::PERSONAL, "chat", &sent).unwrap();
 
         let loaded = messages(&conn, id).unwrap().unwrap();
         let shape: Vec<_> = loaded
@@ -239,25 +255,30 @@ mod tests {
     fn delete_removes_the_conversation_and_its_search_entries() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db_in(&dir);
-        let gone = add(&mut conn, "gone", &[message(Role::User, "forgotten words")]).unwrap();
-        add(&mut conn, "kept", &[message(Role::User, "kept words")]).unwrap();
+        let gone = add(
+            &mut conn,
+            db::PERSONAL,
+            "gone",
+            &[message(Role::User, "forgotten words")],
+        )
+        .unwrap();
+        add(
+            &mut conn,
+            db::PERSONAL,
+            "kept",
+            &[message(Role::User, "kept words")],
+        )
+        .unwrap();
 
         delete(&mut conn, gone).unwrap();
         delete(&mut conn, gone).unwrap();
 
         assert_eq!(titles(&conn), ["kept"]);
-        let hits = db::search(&conn, "words", &[db::Kind::Message], &[db::PERSONAL], 10).unwrap();
-        assert_eq!(hits.len(), 1);
+        assert_eq!(search(&conn, db::PERSONAL, "words", 10).unwrap().len(), 1);
         assert!(
-            db::search(
-                &conn,
-                "forgotten",
-                &[db::Kind::Message],
-                &[db::PERSONAL],
-                10
-            )
-            .unwrap()
-            .is_empty()
+            search(&conn, db::PERSONAL, "forgotten", 10)
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -265,9 +286,16 @@ mod tests {
     fn search_finds_the_conversation_of_a_message() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db_in(&dir);
-        add(&mut conn, "other", &[message(Role::User, "nothing here")]).unwrap();
+        add(
+            &mut conn,
+            db::PERSONAL,
+            "other",
+            &[message(Role::User, "nothing here")],
+        )
+        .unwrap();
         let id = add(
             &mut conn,
+            db::PERSONAL,
             "storage",
             &[
                 message(Role::User, "hi"),
@@ -276,25 +304,37 @@ mod tests {
         )
         .unwrap();
 
-        let found = search(&conn, "sqlite", 10).unwrap();
+        let found = search(&conn, db::PERSONAL, "sqlite", 10).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             (found[0].conversation, found[0].title.as_str()),
             (id, "storage")
         );
-        assert!(search(&conn, "absent", 10).unwrap().is_empty());
+        assert!(
+            search(&conn, db::PERSONAL, "absent", 10)
+                .unwrap()
+                .is_empty()
+        );
+        let by_title = search(&conn, db::PERSONAL, "storage", 10).unwrap();
+        assert_eq!(by_title[0].conversation, id);
     }
 
     #[test]
     fn notes_that_match_do_not_crowd_out_messages() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db_in(&dir);
-        let id = add(&mut conn, "chat", &[message(Role::User, "Go SQLite")]).unwrap();
+        let id = add(
+            &mut conn,
+            db::PERSONAL,
+            "chat",
+            &[message(Role::User, "Go SQLite")],
+        )
+        .unwrap();
         for _ in 0..3 {
-            crate::core::notes::add(&mut conn, "Go", "").unwrap();
+            crate::core::notes::add(&mut conn, db::PERSONAL, "Go", "").unwrap();
         }
 
-        let found = search(&conn, "go", 3).unwrap();
+        let found = search(&conn, db::PERSONAL, "go", 3).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].conversation, id);
     }
@@ -303,9 +343,12 @@ mod tests {
     fn an_empty_chat_is_saved_as_an_empty_conversation() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = db_in(&dir);
-        let id = add(&mut conn, "empty", &[]).unwrap();
+        let id = add(&mut conn, db::PERSONAL, "empty", &[]).unwrap();
 
         assert!(messages(&conn, id).unwrap().unwrap().is_empty());
-        assert_eq!(conversations(&conn).unwrap()[0].message_count, 0);
+        assert_eq!(
+            conversations(&conn, db::PERSONAL).unwrap()[0].message_count,
+            0
+        );
     }
 }

@@ -17,6 +17,11 @@ window.shaya.overlay {
   border-radius: 16px;
 }
 
+/* The screenshot question and notice */
+.shaya-popup {
+  padding: 16px;
+}
+
 /* Header */
 
 .shaya-header {

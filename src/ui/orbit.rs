@@ -34,16 +34,22 @@ pub fn install(
     root.add_overlay(&orbit);
     window.set_child(Some(&root));
 
+    let sections = header::sections(stack);
+    // Clockwise from the top, one step per section
+    let step = 360.0 / sections.len().max(1) as f64;
+    let angle = move |index: usize| (index as f64 * step - 90.0).to_radians();
+
     let links = gtk4::DrawingArea::new();
     links.set_content_width(300);
     links.set_content_height(300);
     links.set_can_target(false);
     links.set_visible(false);
-    links.set_draw_func(|_, context, _, _| {
+    let count = sections.len();
+    links.set_draw_func(move |_, context, _, _| {
         context.set_source_rgba(0.72, 0.49, 0.23, 0.35);
         context.set_line_width(1.0);
-        for index in 0..6 {
-            let angle = (index as f64 * 60.0 - 90.0).to_radians();
+        for index in 0..count {
+            let angle = angle(index);
             context.move_to(150.0 + 46.0 * angle.cos(), 150.0 + 46.0 * angle.sin());
             context.line_to(150.0 + 72.0 * angle.cos(), 150.0 + 72.0 * angle.sin());
         }
@@ -69,7 +75,7 @@ pub fn install(
 
     let expanded = Rc::new(Cell::new(false));
     let mut nodes = Vec::new();
-    for (index, page) in header::sections(stack).into_iter().enumerate() {
+    for (index, page) in sections.into_iter().enumerate() {
         let (Some(name), Some(title)) = (page.name(), page.title()) else {
             continue;
         };
@@ -87,7 +93,7 @@ pub fn install(
         button.add_css_class("orbit-node");
         button.set_size_request(64, 64);
         button.set_visible(false);
-        let angle = (index as f64 * 60.0 - 90.0).to_radians();
+        let angle = angle(index);
         orbit.put(
             &button,
             118.0 + 104.0 * angle.cos(),

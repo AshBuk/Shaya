@@ -9,12 +9,12 @@ Version=1.0
 Type=Application
 Name=Shaya
 GenericName=AI Assistant
-Comment=Native AI assistant for Linux with desktop context and meeting tools
+Comment=AI overlay agent for Linux with a local memory
 Exec=shaya
 Icon=io.github.ashbuk.shaya
 Terminal=false
 Categories=Utility;
-Keywords=ai;assistant;stealth;privacy;meeting;
+Keywords=ai;assistant;agent;stealth;privacy;meeting;memory;mcp;
 
 # Stealth mode: no startup notification
 StartupNotify=false

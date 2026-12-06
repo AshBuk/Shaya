@@ -27,8 +27,8 @@ pub struct MeetingRecorder {
 }
 
 impl MeetingRecorder {
-    /// Start a new meeting recording
-    pub fn start(conn: &mut Connection, record_mic: bool) -> Result<Self> {
+    /// Start recording a new meeting in `project`
+    pub fn start(conn: &mut Connection, project: i64, record_mic: bool) -> Result<Self> {
         let mut meeting = Meeting::new(record_mic);
         let meeting_dir =
             meeting::prepare_dir(&meeting.dir).context("Failed to create meeting directory")?;
@@ -53,7 +53,7 @@ impl MeetingRecorder {
             None
         };
 
-        meeting.id = meeting::add(conn, &meeting).context("Failed to save the meeting")?;
+        meeting.id = meeting::add(conn, project, &meeting).context("Failed to save the meeting")?;
 
         tracing::info!("Meeting started: {} (mic: {})", meeting.dir, record_mic);
 

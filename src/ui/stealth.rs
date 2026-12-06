@@ -102,6 +102,7 @@ fn build_ui(app: &adw::Application, store: Store) {
     // Initialize layer-shell (stealth mode)
     layer_shell::init(&window, &store.state().settings);
     install_window_actions(app, &window);
+    super::capture_requests::serve(&window, store.clone());
 
     // Apply saved appearance settings
     apply_color_scheme(store.state().settings.dark_mode);
@@ -205,6 +206,14 @@ fn build_view_stack(store: &Store) -> (adw::ViewStack, views::chat::ChatSharedSt
         "history",
         "History",
         "document-open-recent-symbolic",
+    );
+
+    let memory = views::memory::build(store.clone(), &stack);
+    add(
+        memory.upcast_ref(),
+        "memory",
+        "Memory",
+        "user-bookmarks-symbolic",
     );
 
     let prompts = views::prompts::build(store.clone());

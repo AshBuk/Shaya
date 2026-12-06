@@ -11,6 +11,8 @@
 //! - Sway: Shaya WILL appear in screenshots (no layer filtering support)
 //! - Selection UI (slurp overlay): whether a screen share shows it depends on the compositor
 
+pub mod socket;
+
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use gtk4::gio;
@@ -85,8 +87,10 @@ pub fn requires_async_portal() -> bool {
 }
 
 /// Async screenshot path for GNOME Wayland via XDG Desktop Portal.
-/// Returns `None` when the user cancels or denies the portal dialog.
-pub async fn take_screenshot_async() -> Result<Option<Screenshot>> {
+/// `interactive` lets the user pick the area in the portal dialog; otherwise
+/// the whole screen is taken. Returns `None` when the user cancels or denies
+/// the portal dialog.
+pub async fn take_screenshot_async(interactive: bool) -> Result<Option<Screenshot>> {
     if !requires_async_portal() {
         return take_screenshot().map(Some);
     }
@@ -94,7 +98,7 @@ pub async fn take_screenshot_async() -> Result<Option<Screenshot>> {
     let output_path = screenshot_path()?;
 
     tracing::info!("Taking GNOME Wayland screenshot via XDG portal");
-    if !take_gnome_wayland_screenshot_portal(&output_path).await? {
+    if !take_gnome_wayland_screenshot_portal(&output_path, interactive).await? {
         return Ok(None);
     }
     read_and_encode(&output_path).map(Some)
@@ -118,6 +122,31 @@ fn read_and_encode(path: &Path) -> Result<Screenshot> {
 
     Ok(Screenshot {
         base64_data: B64.encode(&image_data),
+        mime_type: "image/png".to_string(),
+    })
+}
+
+/// The screenshot as PNG at most `edge` pixels on its long side. A smaller one
+/// comes back as it is.
+pub fn shrink(screenshot: Screenshot, edge: i32) -> Result<Screenshot> {
+    use gtk4::gdk_pixbuf::{InterpType, Pixbuf};
+
+    let bytes = glib::Bytes::from_owned(B64.decode(&screenshot.base64_data)?);
+    let image = Pixbuf::from_stream(
+        &gio::MemoryInputStream::from_bytes(&bytes),
+        gio::Cancellable::NONE,
+    )?;
+    let (width, height) = (image.width(), image.height());
+    let long = width.max(height);
+    if long <= edge {
+        return Ok(screenshot);
+    }
+    let scaled = |side: i32| (i64::from(side) * i64::from(edge) / i64::from(long)).max(1) as i32;
+    let image = image
+        .scale_simple(scaled(width), scaled(height), InterpType::Bilinear)
+        .context("Not enough memory to scale the screenshot")?;
+    Ok(Screenshot {
+        base64_data: B64.encode(image.save_to_bufferv("png", &[])?),
         mime_type: "image/png".to_string(),
     })
 }
@@ -247,9 +276,9 @@ fn take_wayland_screenshot(output: &Path) -> Result<()> {
     ))
 }
 
-/// Full screenshot on GNOME Wayland via XDG Desktop Portal.
+/// Screenshot on GNOME Wayland via XDG Desktop Portal.
 /// Returns `Ok(true)` on success, `Ok(false)` when user cancelled/denied.
-async fn take_gnome_wayland_screenshot_portal(output: &Path) -> Result<bool> {
+async fn take_gnome_wayland_screenshot_portal(output: &Path, interactive: bool) -> Result<bool> {
     let proxy = gio::DBusProxy::for_bus_future(
         gio::BusType::Session,
         gio::DBusProxyFlags::NONE,
@@ -270,7 +299,7 @@ async fn take_gnome_wayland_screenshot_portal(output: &Path) -> Result<bool> {
         .unwrap_or(0);
     let token = format!("shaya_{}_{}", std::process::id(), nanos);
     opts.insert("handle_token".to_string(), token.to_variant());
-    opts.insert("interactive".to_string(), true.to_variant());
+    opts.insert("interactive".to_string(), interactive.to_variant());
 
     // Subscribe before calling: a quick answer can arrive before the call returns.
     let connection = proxy.connection();
@@ -288,6 +317,7 @@ async fn take_gnome_wayland_screenshot_portal(output: &Path) -> Result<bool> {
         .context("Portal returned invalid request handle")?;
     // A portal that ignores handle_token picks its own path.
     if handle_path != expected_path {
+        request.pending = false;
         request = PortalRequest::subscribe(&connection, &handle_path);
     }
 
@@ -327,9 +357,14 @@ fn portal_request_path(connection: &gio::DBusConnection, token: &str) -> String 
     format!("/org/freedesktop/portal/desktop/request/{sender}/{token}")
 }
 
-/// Subscription to the Response signal of one portal request.
+/// Subscription to the Response signal of one portal request. Dropped before
+/// the response, it closes the request, and with it the portal's dialog.
 struct PortalRequest {
     result: SharedPortalResult,
+    connection: gio::DBusConnection,
+    path: String,
+    /// No response yet; a portal that chose another path clears it
+    pending: bool,
     _subscription: gio::SignalSubscription,
 }
 
@@ -354,20 +389,43 @@ impl PortalRequest {
         );
         Self {
             result,
+            connection: connection.clone(),
+            path: handle_path.to_owned(),
+            pending: true,
             _subscription: subscription,
         }
     }
 
-    async fn wait(self, timeout: Duration) -> Result<PortalResponse> {
+    async fn wait(mut self, timeout: Duration) -> Result<PortalResponse> {
         let started = Instant::now();
         loop {
             if let Some(done) = self.result.borrow_mut().take() {
+                self.pending = false;
                 return done;
             }
             if started.elapsed() >= timeout {
                 bail!("Portal screenshot timed out");
             }
             glib::timeout_future(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for PortalRequest {
+    fn drop(&mut self) {
+        if self.pending {
+            self.connection.call(
+                Some("org.freedesktop.portal.Desktop"),
+                &self.path,
+                "org.freedesktop.portal.Request",
+                "Close",
+                None,
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+                |_| {},
+            );
         }
     }
 }

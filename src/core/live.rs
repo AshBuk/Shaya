@@ -385,7 +385,11 @@ impl LiveScheduler {
                 reply,
                 chat_open,
             } => {
-                if let Some(run) = self.current(run) {
+                // Without auto answer the user asked for this answer; newer
+                // speech waits for the next press.
+                if let Some(run) = self.current(run)
+                    && !(auto_answer && run.superseded(range, &mut out))
+                {
                     run.answered(range, request, reply, chat_open, &mut out);
                 }
             }
@@ -567,6 +571,17 @@ impl Run {
         });
     }
 
+    /// Speech closed while the answer to `range` ran: drop it and ask once
+    /// about the whole newer range.
+    fn superseded(&mut self, range: LiveRequestRange, out: &mut Vec<Action>) -> bool {
+        if self.session.transcript.max_seq() <= range.to_seq {
+            return false;
+        }
+        self.session.in_flight = None;
+        self.ask(false, out);
+        true
+    }
+
     fn answered(
         &mut self,
         range: LiveRequestRange,
@@ -575,12 +590,6 @@ impl Run {
         chat_open: bool,
         out: &mut Vec<Action>,
     ) {
-        if self.session.transcript.max_seq() > range.to_seq {
-            // Speech closed while the answer ran: ask once about the whole newer range.
-            self.session.in_flight = None;
-            self.ask(false, out);
-            return;
-        }
         self.session.mark_evaluated(range);
         if is_no_suggestion(&reply) {
             out.push(Action::Status("Live · no suggestion"));
@@ -975,6 +984,27 @@ mod tests {
         // The expanded request is in flight, so nothing asks again.
         let silent = live.end_chunk();
         assert!(asks(&live.heard(silent, Heard::Silence)).is_empty());
+    }
+
+    #[test]
+    fn without_auto_answer_the_asked_answer_is_shown_despite_newer_speech() {
+        let mut live = Harness::start();
+        live.auto_answer = false;
+        let one = live.end_chunk();
+        live.said(one, "first");
+        let flushed = live.answer_now();
+        let (asked, _) = asks(&live.heard(flushed, Heard::Silence))[0];
+        let (three, four) = (live.end_chunk(), live.end_chunk());
+        live.said(three, "second");
+        live.heard(four, Heard::Silence);
+
+        let actions = live.answered(live.run(), asked, "Answer.");
+
+        assert!(asks(&actions).is_empty());
+        assert!(matches!(&actions[0], Action::Show { reply, .. } if reply == "Answer."));
+        let flushed = live.answer_now();
+        let actions = live.heard(flushed, Heard::Silence);
+        assert_eq!(asks(&actions), [(range(4, 4), "second")]);
     }
 
     #[test]

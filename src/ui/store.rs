@@ -9,6 +9,7 @@
 use crate::core::db;
 use crate::core::history::{self, Conversation, Found};
 use crate::core::notes::{self, Note};
+use crate::core::projects::{self, Project};
 use crate::core::state::{AppState, Loaded, Message, Session, StateFile};
 use gtk4::glib;
 use rusqlite::Connection;
@@ -22,7 +23,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Owns the state and writes it to disk. Every change goes through [`Store::update`],
 /// which schedules the save, so no view decides when to save.
-/// Conversations and notes live in the database and are written at once by their own methods.
+/// Conversations and notes live in the database and are written at once by their own methods,
+/// in the current project.
 ///
 /// A borrow from [`Store::state`] must end before `update`, or `update` panics.
 #[derive(Clone)]
@@ -39,6 +41,8 @@ struct Inner {
     /// A change not written yet
     dirty: Cell<bool>,
     timer: Cell<Option<glib::SourceId>>,
+    /// Called when the current project or the list of projects changes
+    on_projects: RefCell<Vec<Rc<dyn Fn()>>>,
 }
 
 impl Store {
@@ -47,12 +51,24 @@ impl Store {
     }
 
     fn open(settings: PathBuf, database: &Path) -> Self {
-        let Loaded { file, state, error } = StateFile::load(settings);
+        let Loaded {
+            file,
+            mut state,
+            error,
+        } = StateFile::load(settings);
         let db = db::open(database).map_err(|e| {
             tracing::error!("Failed to open the database: {e:#}");
             format!("Saved conversations and notes are unavailable: {e:#}")
         });
         let db_error = db.as_ref().err().cloned();
+        let project = state.settings.project;
+        let exists = db.as_ref().is_ok_and(|c| {
+            c.query_row("SELECT 1 FROM project WHERE id = ?1", [project], |_| Ok(()))
+                .is_ok()
+        });
+        if !exists {
+            state.settings.project = db::PERSONAL;
+        }
         Self(Rc::new(Inner {
             state: RefCell::new(state),
             session: RefCell::new(Session {
@@ -64,6 +80,7 @@ impl Store {
             file,
             dirty: Cell::new(false),
             timer: Cell::new(None),
+            on_projects: RefCell::default(),
         }))
     }
 
@@ -113,14 +130,108 @@ impl Store {
         }
     }
 
-    /// Saved conversations, oldest first
-    pub fn history(&self) -> anyhow::Result<Vec<Conversation>> {
-        self.with_db(|c| history::conversations(c))
+    /// The project new material goes to and the lists show
+    pub fn project(&self) -> i64 {
+        self.state().settings.project
     }
 
-    /// Saved messages that match `query`, best first
+    pub fn set_project(&self, id: i64) {
+        if id != self.project() {
+            self.switch_project(id);
+            self.projects_changed();
+        }
+    }
+
+    /// Make `id` current. An open chat stays in the project it started in.
+    fn switch_project(&self, id: i64) {
+        let previous = self.project();
+        let mut session = self.session_mut();
+        if !session.current_messages.is_empty() {
+            session.chat_project.get_or_insert(previous);
+        }
+        drop(session);
+        self.update(|s| s.settings.project = id);
+    }
+
+    /// Personal first, then the others by name
+    pub fn projects(&self) -> anyhow::Result<Vec<Project>> {
+        self.with_db(|c| projects::list(c))
+    }
+
+    /// Create a project and make it current
+    pub fn add_project(&self, name: &str) -> anyhow::Result<()> {
+        let id = self.with_db(|c| projects::add(c, name))?;
+        self.switch_project(id);
+        self.projects_changed();
+        Ok(())
+    }
+
+    pub fn rename_project(&self, id: i64, name: &str) -> anyhow::Result<()> {
+        self.with_db(|c| projects::rename(c, id, name))?;
+        self.projects_changed();
+        Ok(())
+    }
+
+    /// Delete an empty project; Personal becomes current in its place. Refused
+    /// while the open chat belongs to it: saved elsewhere, it could reach
+    /// agents that the project kept out.
+    pub fn delete_project(&self, id: i64) -> anyhow::Result<()> {
+        // A failed send empties the chat, but the next one keeps its project.
+        let session = self.session();
+        let chat = session
+            .chat_project
+            .or_else(|| (!session.current_messages.is_empty()).then(|| self.project()));
+        drop(session);
+        if chat == Some(id) {
+            anyhow::bail!("The open chat belongs to this project. Start a new chat first.");
+        }
+        self.with_db(|c| projects::delete(c, id))?;
+        if self.project() == id {
+            self.switch_project(db::PERSONAL);
+        }
+        self.projects_changed();
+        Ok(())
+    }
+
+    pub fn set_mcp_access(&self, id: i64, on: bool) -> anyhow::Result<()> {
+        self.with_db(|c| projects::set_mcp_access(c, id, on))
+    }
+
+    /// From Settings, whose switch already shows the change
+    pub fn set_capture_access(&self, id: i64, on: bool) -> anyhow::Result<()> {
+        self.with_db(|c| projects::set_capture_access(c, id, on))
+    }
+
+    /// Let agents take screenshots in project `id` without asking, from the
+    /// screenshot question; Settings shows it at once
+    pub fn allow_capture(&self, id: i64) -> anyhow::Result<()> {
+        self.set_capture_access(id, true)?;
+        self.projects_changed();
+        Ok(())
+    }
+
+    /// Call `f` whenever the current project or the list of projects changes
+    pub fn connect_projects_changed(&self, f: impl Fn() + 'static) {
+        self.0.on_projects.borrow_mut().push(Rc::new(f));
+    }
+
+    fn projects_changed(&self) {
+        let listeners = self.0.on_projects.borrow().clone();
+        for f in listeners {
+            f();
+        }
+    }
+
+    /// Saved conversations of the current project, oldest first
+    pub fn history(&self) -> anyhow::Result<Vec<Conversation>> {
+        let project = self.project();
+        self.with_db(|c| history::conversations(c, project))
+    }
+
+    /// Conversations of the current project that match `query`, best first
     pub fn search_history(&self, query: &str, limit: usize) -> anyhow::Result<Vec<Found>> {
-        self.with_db(|c| history::search(c, query, limit))
+        let project = self.project();
+        self.with_db(|c| history::search(c, project, query, limit))
     }
 
     /// The messages of a saved conversation, `None` for an unknown ID
@@ -128,23 +239,28 @@ impl Store {
         self.with_db(|c| history::messages(c, id))
     }
 
-    /// Save the open chat as a new conversation. A failed save writes nothing,
-    /// so a retry cannot make it appear twice.
+    /// Save the open chat as a new conversation in its project. A failed save
+    /// writes nothing, so a retry cannot make it appear twice.
     pub fn save_conversation(&self, title: &str, messages: &[Message]) -> anyhow::Result<()> {
-        self.with_db(|c| history::add(c, title, messages)).map(drop)
+        let pinned = self.session().chat_project;
+        let project = pinned.unwrap_or_else(|| self.project());
+        self.with_db(|c| history::add(c, project, title, messages))
+            .map(drop)
     }
 
     pub fn delete_conversation(&self, id: i64) -> anyhow::Result<()> {
         self.with_db(|c| history::delete(c, id))
     }
 
-    /// Notes, oldest first
+    /// Notes of the current project, oldest first
     pub fn notes(&self) -> anyhow::Result<Vec<Note>> {
-        self.with_db(|c| notes::list(c))
+        let project = self.project();
+        self.with_db(|c| notes::list(c, project))
     }
 
     pub fn add_note(&self, title: &str, body: &str) -> anyhow::Result<i64> {
-        self.with_db(|c| notes::add(c, title, body))
+        let project = self.project();
+        self.with_db(|c| notes::add(c, project, title, body))
     }
 
     pub fn update_note(&self, id: i64, title: &str, body: &str) -> anyhow::Result<()> {
@@ -288,6 +404,46 @@ mod tests {
 
         assert_eq!(store.history().unwrap()[0].title, "chat");
         assert!(!fs::read_to_string(path).unwrap().contains("chat"));
+    }
+
+    #[test]
+    fn an_open_chat_is_saved_to_the_project_it_started_in() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = store_in(&dir);
+        store.session_mut().current_messages.push(Message {
+            role: crate::core::state::Role::User,
+            content: "private".to_owned(),
+            image: None,
+        });
+
+        store.add_project("Shared").unwrap();
+        store.save_conversation("chat", &[]).unwrap();
+        assert!(store.history().unwrap().is_empty());
+        store.set_project(db::PERSONAL);
+        assert_eq!(store.history().unwrap()[0].title, "chat");
+    }
+
+    #[test]
+    fn a_project_with_the_open_chat_is_not_deleted() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = store_in(&dir);
+        store.add_project("Closed").unwrap();
+        let closed = store.project();
+        store.session_mut().current_messages.push(Message {
+            role: crate::core::state::Role::User,
+            content: "private".to_owned(),
+            image: None,
+        });
+        store.set_project(db::PERSONAL);
+
+        assert!(store.delete_project(closed).is_err());
+        // As after a failed send
+        store.session_mut().current_messages.clear();
+        assert!(store.delete_project(closed).is_err());
+        store.session_mut().replace_chat(Vec::new());
+        store.delete_project(closed).unwrap();
     }
 
     #[test]
