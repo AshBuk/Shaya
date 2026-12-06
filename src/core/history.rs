@@ -75,15 +75,18 @@ pub fn messages(conn: &Connection, id: i64) -> Result<Option<Vec<Message>>> {
     Ok(Some(messages))
 }
 
+/// Characters of a message shown around the match in a search result
+const SNIPPET_CHARS: usize = 80;
+
 /// Messages that contain every word of `query`, best first, in all projects
 pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Found>> {
-    let hits = db::search(
-        conn,
-        query,
-        &[db::Kind::Message],
-        &db::projects(conn)?,
-        limit,
-    )?;
+    let query = db::Query {
+        words: query,
+        kinds: &[db::Kind::Message],
+        projects: &db::projects(conn)?,
+        dates: None,
+    };
+    let hits = db::search(conn, &query, SNIPPET_CHARS, limit)?;
     let mut stmt = conn.prepare_cached(
         "SELECT c.id, c.title FROM message m JOIN conversation c ON c.id = m.conversation
          WHERE m.id = ?1",
@@ -246,19 +249,8 @@ mod tests {
         delete(&mut conn, gone).unwrap();
 
         assert_eq!(titles(&conn), ["kept"]);
-        let hits = db::search(&conn, "words", &[db::Kind::Message], &[db::PERSONAL], 10).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert!(
-            db::search(
-                &conn,
-                "forgotten",
-                &[db::Kind::Message],
-                &[db::PERSONAL],
-                10
-            )
-            .unwrap()
-            .is_empty()
-        );
+        assert_eq!(search(&conn, "words", 10).unwrap().len(), 1);
+        assert!(search(&conn, "forgotten", 10).unwrap().is_empty());
     }
 
     #[test]

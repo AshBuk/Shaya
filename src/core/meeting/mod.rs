@@ -450,17 +450,17 @@ mod tests {
     }
 
     fn found(conn: &Connection, query: &str) -> Vec<(db::Kind, i64)> {
-        db::search(
-            conn,
-            query,
-            &[db::Kind::Segment, db::Kind::Analysis],
-            &[db::PERSONAL],
-            10,
-        )
-        .unwrap()
-        .into_iter()
-        .map(|h| (h.kind, h.id))
-        .collect()
+        let query = db::Query {
+            words: query,
+            kinds: &[db::Kind::Segment, db::Kind::Analysis],
+            projects: &[db::PERSONAL],
+            dates: None,
+        };
+        db::search(conn, &query, 80, 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.kind, h.id))
+            .collect()
     }
 
     fn touch(dir: &Path, name: &str) -> PathBuf {

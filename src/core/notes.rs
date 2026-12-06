@@ -75,7 +75,13 @@ mod tests {
     }
 
     fn found(conn: &Connection, query: &str) -> Vec<(db::Kind, i64)> {
-        db::search(conn, query, &[db::Kind::Note], &[db::PERSONAL], 10)
+        let query = db::Query {
+            words: query,
+            kinds: &[db::Kind::Note],
+            projects: &[db::PERSONAL],
+            dates: None,
+        };
+        db::search(conn, &query, 80, 10)
             .unwrap()
             .into_iter()
             .map(|h| (h.kind, h.id))

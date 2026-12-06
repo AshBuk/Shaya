@@ -21,6 +21,7 @@ use crate::core::utils;
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use std::fs::OpenOptions;
+use std::ops::Range;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -274,7 +275,7 @@ pub struct Hit {
     pub kind: Kind,
     /// Row ID in the table of `kind`
     pub id: i64,
-    /// Text around the match, the matched parts between [`MARK`]s
+    /// Text around the first match, the matched parts between [`MARK`]s
     pub snippet: String,
 }
 
@@ -289,64 +290,90 @@ pub fn projects(conn: &Connection) -> Result<Vec<i64>> {
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The best `limit` hits of `kinds` for `query` in `projects`. Every word of the query must
-/// occur, in any order, as a substring of the text. A word shorter than three
-/// characters cannot use the trigram index and is matched by a scan.
+/// What to look for and where
+pub struct Query<'a> {
+    /// Words that must all occur, in any order, as substrings of the text
+    pub words: &'a str,
+    pub kinds: &'a [Kind],
+    pub projects: &'a [i64],
+    /// Only sources dated in this range, Unix milliseconds: a message by its
+    /// conversation, a note by its last change, meeting text by the meeting start
+    pub dates: Option<Range<i64>>,
+}
+
+/// The time a `search` row is dated by, see [`Query::dates`]
+const SOURCE_TIME: &str = "CASE kind
+    WHEN 1 THEN (SELECT c.created_at FROM message m JOIN conversation c ON c.id = m.conversation
+                 WHERE m.id = search.rowid >> 3)
+    WHEN 2 THEN (SELECT updated_at FROM note WHERE id = search.rowid >> 3)
+    WHEN 3 THEN (SELECT mt.started_at FROM segment s JOIN meeting mt ON mt.id = s.meeting
+                 WHERE s.id = search.rowid >> 3)
+    WHEN 4 THEN (SELECT started_at FROM meeting WHERE id = search.rowid >> 3)
+END";
+
+/// The best `limit` hits for `query`, each with about `snippet_chars` characters
+/// of text. A word shorter than three characters cannot use the trigram index and
+/// is matched by a scan.
 pub fn search(
     conn: &Connection,
-    query: &str,
-    kinds: &[Kind],
-    projects: &[i64],
+    query: &Query,
+    snippet_chars: usize,
     limit: usize,
 ) -> Result<Vec<Hit>> {
-    let words: Vec<&str> = query.split_whitespace().collect();
-    if words.is_empty() || kinds.is_empty() || projects.is_empty() {
+    let words: Vec<&str> = query.words.split_whitespace().collect();
+    if words.is_empty() || query.kinds.is_empty() || query.projects.is_empty() {
         return Ok(Vec::new());
     }
     let (long, short): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| w.chars().count() >= 3);
 
     let mut sql = String::from("SELECT rowid, kind, ");
-    let mut params: Vec<String> = Vec::new();
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
     if long.is_empty() {
-        sql.push_str("substr(body, 1, 160) FROM search WHERE 1");
+        sql.push_str("body FROM search WHERE 1");
     } else {
         sql.push_str(&format!(
-            "snippet(search, 0, '{}', '{}', '…', 16) FROM search WHERE search MATCH ?",
+            "highlight(search, 0, '{}', '{}') FROM search WHERE search MATCH ?",
             MARK.0, MARK.1
         ));
         // Each word is one FTS5 string, so operators and quotes in it are plain text.
-        params.push(
+        values.push(
             long.iter()
                 .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
                 .collect::<Vec<_>>()
-                .join(" "),
+                .join(" ")
+                .into(),
         );
     }
     for word in &short {
         sql.push_str(" AND body LIKE ? ESCAPE '\\'");
-        params.push(format!(
-            "%{}%",
-            word.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        ));
+        values.push(
+            format!(
+                "%{}%",
+                word.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            )
+            .into(),
+        );
     }
     let placeholders = |n| vec!["?"; n].join(", ");
     sql.push_str(&format!(
         " AND kind IN ({}) AND project IN ({})",
-        placeholders(kinds.len()),
-        placeholders(projects.len())
+        placeholders(query.kinds.len()),
+        placeholders(query.projects.len())
     ));
+    values.extend(query.kinds.iter().map(|&k| (k as i64).into()));
+    values.extend(query.projects.iter().map(|&p| p.into()));
+    if let Some(dates) = &query.dates {
+        sql.push_str(&format!(" AND ({SOURCE_TIME}) BETWEEN ? AND ?"));
+        values.extend([dates.start.into(), (dates.end - 1).into()]);
+    }
     sql.push_str(if long.is_empty() {
         " ORDER BY rowid DESC"
     } else {
         " ORDER BY rank"
     });
     sql.push_str(" LIMIT ?");
-
-    let mut values: Vec<rusqlite::types::Value> = params.into_iter().map(Into::into).collect();
-    values.extend(kinds.iter().map(|&k| (k as i64).into()));
-    values.extend(projects.iter().map(|&p| p.into()));
     values.push((limit as i64).into());
 
     let mut stmt = conn.prepare(&sql)?;
@@ -359,16 +386,39 @@ pub fn search(
     })?;
     let mut hits = Vec::new();
     for row in rows {
-        let (rowid, kind, snippet) = row?;
+        let (rowid, kind, marked) = row?;
         if let Some(kind) = Kind::from_code(kind) {
             hits.push(Hit {
                 kind,
                 id: rowid >> KIND_BITS,
-                snippet,
+                snippet: excerpt(&marked, snippet_chars),
             });
         }
     }
     Ok(hits)
+}
+
+/// About `chars` characters of `marked` from a little before its first match,
+/// with an ellipsis where text was cut and no mark left open
+fn excerpt(marked: &str, chars: usize) -> String {
+    let text: Vec<char> = marked.chars().collect();
+    let open = MARK.0.chars().next();
+    let first = text.iter().position(|&c| Some(c) == open).unwrap_or(0);
+    let start = first
+        .saturating_sub(chars / 4)
+        .min(text.len().saturating_sub(chars));
+    let end = (start + chars).min(text.len());
+    let mut out: String = text[start..end].iter().collect();
+    if out.matches(MARK.0).count() > out.matches(MARK.1).count() {
+        out.push_str(MARK.1);
+    }
+    if start > 0 {
+        out.insert(0, '…');
+    }
+    if end < text.len() {
+        out.push('…');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -403,8 +453,17 @@ mod tests {
         .unwrap()
     }
 
+    fn messages(words: &str) -> Query<'_> {
+        Query {
+            words,
+            kinds: &[Kind::Message],
+            projects: &[PERSONAL],
+            dates: None,
+        }
+    }
+
     fn found(conn: &Connection, query: &str) -> Vec<i64> {
-        search(conn, query, &[Kind::Message], &[PERSONAL], 10)
+        search(conn, &messages(query), 80, 10)
             .unwrap()
             .into_iter()
             .map(|h| h.id)
@@ -550,10 +609,50 @@ mod tests {
         let (mut conn, _) = db_in(&dir);
         conversation(&mut conn, PERSONAL, &["we chose SQLite for storage"]);
 
-        let hit = &search(&conn, "sqlite", &[Kind::Message], &[PERSONAL], 10).unwrap()[0];
+        let hit = &search(&conn, &messages("sqlite"), 80, 10).unwrap()[0];
         assert_eq!(hit.kind, Kind::Message);
         let marked = format!("{}SQLite{}", MARK.0, MARK.1);
         assert!(hit.snippet.contains(&marked), "{:?}", hit.snippet);
+    }
+
+    #[test]
+    fn a_long_text_gives_a_snippet_around_the_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let body = format!("{} needle {}", "a".repeat(500), "b".repeat(500));
+        conversation(&mut conn, PERSONAL, &[&body]);
+
+        let hit = &search(&conn, &messages("needle"), 40, 10).unwrap()[0];
+        let marked = format!("{}needle{}", MARK.0, MARK.1);
+        assert!(hit.snippet.contains(&marked), "{:?}", hit.snippet);
+        assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
+        assert!(hit.snippet.chars().count() <= 42, "{:?}", hit.snippet);
+    }
+
+    #[test]
+    fn a_date_range_keeps_sources_dated_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let (old, _) = conversation(&mut conn, PERSONAL, &["release plan"]);
+        let (new, messages_new) = conversation(&mut conn, PERSONAL, &["release date"]);
+        for (id, at) in [(old, 1_000), (new, 5_000)] {
+            conn.execute(
+                "UPDATE conversation SET created_at = ?2 WHERE id = ?1",
+                [id, at],
+            )
+            .unwrap();
+        }
+
+        let query = Query {
+            dates: Some(2_000..6_000),
+            ..messages("release")
+        };
+        let ids: Vec<i64> = search(&conn, &query, 80, 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(ids, messages_new);
     }
 
     #[test]
@@ -576,7 +675,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 100);
         assert_eq!(
-            search(&conn, "parallel", &[Kind::Message], &[PERSONAL], 1000)
+            search(&conn, &messages("parallel"), 80, 1000)
                 .unwrap()
                 .len(),
             100
