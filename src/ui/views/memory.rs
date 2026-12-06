@@ -51,6 +51,7 @@ pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
         content,
         store: store.clone(),
         card_open: Rc::new(Cell::new(false)),
+        project: Rc::new(Cell::new(store.project())),
         version: Rc::new(Cell::new(0)),
     };
     view.show_list();
@@ -58,9 +59,15 @@ pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
         let view = view.clone();
         move |_| view.show_list()
     });
+    // A change to the list of projects, such as a screenshot permission,
+    // leaves an open card of the same project and its edits alone.
     store.connect_projects_changed({
         let view = view.clone();
-        move || view.show_list()
+        move || {
+            if !view.card_open.get() || view.store.project() != view.project.get() {
+                view.show_list();
+            }
+        }
     });
 
     let poll: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
@@ -90,6 +97,8 @@ struct View {
     store: Store,
     /// A card is shown; a refresh leaves it and the text being edited alone
     card_open: Rc<Cell<bool>>,
+    /// The project the list was built for
+    project: Rc<Cell<i64>>,
     /// The database version the list was built at
     version: Rc<Cell<i64>>,
 }
@@ -124,6 +133,7 @@ impl View {
         self.search.set_visible(true);
         self.version.set(self.data_version());
         let project = self.store.project();
+        self.project.set(project);
         let entries = self
             .store
             .with_db(|c| memory::list(c, project))
@@ -286,7 +296,7 @@ impl View {
         page.append(&dim_label(&info));
 
         if let Some(source) = &entry.source {
-            page.append(&self.source_row(&entry, source));
+            page.append(&self.source_row(source));
         }
         page.append(&self.actions(&entry, &kinds, &text));
         if entry.confirmed {
@@ -324,27 +334,25 @@ impl View {
         page.append(&dim_label("Proposed:"));
     }
 
-    fn source_row(&self, entry: &Entry, source: &str) -> GtkBox {
+    /// The source an entry rests on, opened from its own project, which may
+    /// differ from the entry's
+    fn source_row(&self, source: &str) -> GtkBox {
         let row = GtkBox::new(Orientation::Horizontal, 6);
-        let found: Option<Ref> = source.parse().ok();
-        let exists = found.is_some_and(|r| {
-            self.store
-                .with_db(|c| context::project_of(c, r))
-                .is_ok_and(|p| p.is_some())
+        let found = source.parse::<Ref>().ok().and_then(|r| {
+            let project = self.store.with_db(|c| context::project_of(c, r)).ok()??;
+            Some((r, project))
         });
-        if !exists {
+        let Some((found, project)) = found else {
             row.append(&dim_label(&format!("Source: {source}, deleted")));
             return row;
-        }
+        };
         row.append(&dim_label(&format!("Source: {source}")));
         let open = Button::with_label("Open");
         open.add_css_class("flat");
-        let (store, project, source) = (self.store.clone(), entry.project, source.to_owned());
+        let (store, source) = (self.store.clone(), source.to_owned());
         open.connect_clicked(move |button| {
-            let text = store.with_db(|c| {
-                let source = source.parse()?;
-                context::read(c, &[project], source, None, 0, SOURCE_CHARS)
-            });
+            let text =
+                store.with_db(|c| context::read(c, &[project], found, None, 0, SOURCE_CHARS));
             match text {
                 Ok(text) => show_text(button, &source, &text),
                 Err(e) => show_error(button, "Source not opened", &e),
