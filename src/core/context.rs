@@ -404,15 +404,21 @@ pub fn read(
     Ok(format!("{header}\n\n{}", page(&body, offset, max_chars)?))
 }
 
-/// Kind, status, revision and date of a memory entry, for a model
+/// Kind, status, revision, author and date of a memory entry, for a model
 fn summary(entry: &Entry) -> String {
     let changed = time(entry.updated_at);
     let kind = entry.kind.as_str();
     match entry.replaces {
-        _ if entry.confirmed => format!(
-            "{kind} · confirmed · revision {} · {changed}",
-            entry.revision
-        ),
+        _ if entry.confirmed => {
+            let author = match entry.author.as_str() {
+                memory::USER => "the user",
+                agent => agent,
+            };
+            format!(
+                "{kind} · confirmed · revision {} by {author} · {changed}",
+                entry.revision
+            )
+        }
         Some((target, revision)) => format!(
             "{kind} · proposed by {} as a change to memory:{target} at revision {revision} · {changed}",
             entry.author
@@ -850,8 +856,20 @@ mod tests {
         );
         let found = search(&conn, &both, "storage", &[Source::Memory], None, 0..10).unwrap();
         assert!(
-            found.starts_with("[memory:2] decision · confirmed · revision 1"),
+            found.starts_with("[memory:2] decision · confirmed · revision 1 by agent"),
             "{found}"
+        );
+        memory::edit(
+            &mut conn,
+            2,
+            memory::Kind::Decision,
+            "storage: SQLite files",
+        )
+        .unwrap();
+        let edited = read(&conn, &both, Ref::Memory(2), None, 0, 1000).unwrap();
+        assert!(
+            edited.starts_with("memory:2 decision · confirmed · revision 2 by the user"),
+            "{edited}"
         );
 
         let read_back = read(&conn, &[WORK], Ref::Memory(1), None, 0, 1000).unwrap();
