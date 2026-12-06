@@ -13,7 +13,7 @@ use gtk4::{
     ApplicationWindow, Box as GtkBox, CenterBox, GestureDrag, Label, MenuButton, Orientation,
 };
 use libadwaita as adw;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Build header bar: section menu and current section, the app name in the
@@ -36,6 +36,7 @@ pub fn build(
     title.add_css_class("shaya-title");
     title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     start.append(&title);
+    start.append(&build_project_picker(stack, &store));
     header.set_start_widget(Some(&start));
 
     let brand = Label::new(Some("Shaya"));
@@ -111,6 +112,64 @@ fn build_navigation(window: &ApplicationWindow, stack: &adw::ViewStack) -> MenuB
         .menu_model(&menu)
         .has_frame(false)
         .build()
+}
+
+/// The current project, in the sections whose material belongs to one.
+/// Hidden while Personal is the only project.
+fn build_project_picker(stack: &adw::ViewStack, store: &Store) -> gtk4::DropDown {
+    let picker = gtk4::DropDown::from_strings(&[]);
+    picker.set_tooltip_text(Some("Project"));
+    picker.add_css_class("flat");
+    let ids: Rc<RefCell<Vec<i64>>> = Rc::default();
+    let syncing = Rc::new(Cell::new(false));
+
+    let show = {
+        let (picker, stack, ids) = (picker.clone(), stack.clone(), ids.clone());
+        move || {
+            let section = stack.visible_child_name();
+            let uses_project = matches!(
+                section.as_deref(),
+                Some("chat" | "meetings" | "history" | "notes")
+            );
+            picker.set_visible(uses_project && ids.borrow().len() > 1);
+        }
+    };
+    let fill = {
+        let (picker, store, ids, syncing, show) = (
+            picker.clone(),
+            store.clone(),
+            ids.clone(),
+            syncing.clone(),
+            show.clone(),
+        );
+        move || {
+            let projects = store.projects().unwrap_or_else(|e| {
+                tracing::error!("Failed to list projects: {e:#}");
+                Vec::new()
+            });
+            let names: Vec<&str> = projects.iter().map(|p| p.name.as_str()).collect();
+            let current = store.project();
+            syncing.set(true);
+            picker.set_model(Some(&gtk4::StringList::new(&names)));
+            let selected = projects.iter().position(|p| p.id == current).unwrap_or(0);
+            picker.set_selected(selected as u32);
+            syncing.set(false);
+            *ids.borrow_mut() = projects.iter().map(|p| p.id).collect();
+            show();
+        }
+    };
+    fill();
+    store.connect_projects_changed(fill);
+    stack.connect_visible_child_name_notify(move |_| show());
+
+    let store = store.clone();
+    picker.connect_selected_notify(move |picker| {
+        let id = ids.borrow().get(picker.selected() as usize).copied();
+        if let Some(id) = id.filter(|_| !syncing.get()) {
+            store.set_project(id);
+        }
+    });
+    picker
 }
 
 /// Actions on the open chat. Handled by the chat view.

@@ -47,8 +47,8 @@ impl Source {
 
     fn kinds(self) -> &'static [db::Kind] {
         match self {
-            Self::Conversations => &[db::Kind::Message],
-            Self::Meetings => &[db::Kind::Segment, db::Kind::Analysis],
+            Self::Conversations => &[db::Kind::Conversation, db::Kind::Message],
+            Self::Meetings => &[db::Kind::Meeting, db::Kind::Segment, db::Kind::Analysis],
             Self::Notes => &[db::Kind::Note],
         }
     }
@@ -142,14 +142,14 @@ fn parse_time(text: &str, end: bool) -> Result<i64> {
         })
 }
 
-/// Search results, best first, each with the ID of its source
+/// Search results at `ranks`, best first, each with the ID of its source
 pub fn search(
     conn: &Connection,
     projects: &[i64],
     words: &str,
     sources: &[Source],
     dates: Option<Range<i64>>,
-    limit: usize,
+    ranks: Range<usize>,
 ) -> Result<String> {
     if words.trim().is_empty() {
         bail!("The query is empty. Give words that occur in the text you look for.");
@@ -163,8 +163,13 @@ pub fn search(
         projects,
         dates,
     };
+    let (offset, limit) = (ranks.start, ranks.len());
+    // One more than asked tells whether there are more.
+    let mut hits = db::search(conn, &query, SNIPPET_CHARS, offset..ranks.end + 1)?;
+    let more = hits.len() > limit;
+    hits.truncate(limit);
     let mut out = String::new();
-    for hit in db::search(conn, &query, SNIPPET_CHARS, limit)? {
+    for hit in hits {
         if let Some(origin) = origin(conn, &hit)? {
             let snippet = hit
                 .snippet
@@ -176,10 +181,17 @@ pub fn search(
             writeln!(out, "{origin}\n{snippet}\n")?;
         }
     }
+    if out.is_empty() && offset > 0 {
+        return Ok(format!("No more results for {words:?}."));
+    }
     if out.is_empty() {
         return Ok(format!(
             "Nothing found for {words:?}. Every word must occur in the text: try fewer words or a word stem."
         ));
+    }
+    if more {
+        let next = ranks.end;
+        writeln!(out, "[More results: search again with offset {next}.]")?;
     }
     Ok(out.trim_end().to_owned())
 }
@@ -224,6 +236,27 @@ fn origin(conn: &Connection, hit: &db::Hit) -> Result<Option<String>> {
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     time(r.get(2)?)
+                ))
+            }),
+        db::Kind::Conversation => conn
+            .prepare_cached(
+                "SELECT created_at, (SELECT count(*) FROM message WHERE conversation = ?1)
+                 FROM conversation WHERE id = ?1",
+            )?
+            .query_row([id], |r| {
+                Ok(format!(
+                    "[conversation:{id}] title · {} · {} messages",
+                    time(r.get(0)?),
+                    r.get::<_, i64>(1)?
+                ))
+            }),
+        db::Kind::Meeting => conn
+            .prepare_cached("SELECT started_at, duration_secs FROM meeting WHERE id = ?1")?
+            .query_row([id], |r| {
+                Ok(format!(
+                    "[meeting:{id}] title · {} · {}",
+                    time(r.get(0)?),
+                    meeting::format_duration(r.get::<_, i64>(1)? as u64)
                 ))
             }),
         db::Kind::Analysis => conn
@@ -598,8 +631,10 @@ mod tests {
         let (chat, messages) = conversation(&mut conn, WORK, &["the secret plan"]);
         let personal = [db::PERSONAL];
 
-        let found = search(&conn, &personal, "secret", &[], None, 10).unwrap();
-        assert!(found.starts_with("Nothing found"), "{found}");
+        for words in ["secret", "chat"] {
+            let found = search(&conn, &personal, words, &[], None, 0..10).unwrap();
+            assert!(found.starts_with("Nothing found"), "{found}");
+        }
         assert_eq!(
             list(&conn, &personal, &[], None, 10).unwrap(),
             "Nothing in this range."
@@ -612,12 +647,45 @@ mod tests {
             );
         }
 
-        let found = search(&conn, &[WORK], "secret", &[], None, 10).unwrap();
+        let found = search(&conn, &[WORK], "secret", &[], None, 0..10).unwrap();
         assert!(
             found.contains(&format!("[message:{}]", messages[0])),
             "{found}"
         );
         assert!(found.contains("the **secret** plan"), "{found}");
+        let found = search(&conn, &[WORK], "chat", &[], None, 0..10).unwrap();
+        assert!(
+            found.contains(&format!("[conversation:{chat}] title")),
+            "{found}"
+        );
+    }
+
+    #[test]
+    fn search_results_come_in_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db_in(&dir);
+        for _ in 0..3 {
+            conversation(&mut conn, db::PERSONAL, &["release"]);
+        }
+        let page = |offset| {
+            search(
+                &conn,
+                &[db::PERSONAL],
+                "release",
+                &[],
+                None,
+                offset..offset + 2,
+            )
+            .unwrap()
+        };
+
+        let first = page(0);
+        assert_eq!(first.matches("[message:").count(), 2, "{first}");
+        assert!(first.ends_with("[More results: search again with offset 2.]"));
+        let last = page(2);
+        assert_eq!(last.matches("[message:").count(), 1, "{last}");
+        assert!(!last.contains("More results"));
+        assert_eq!(page(3), "No more results for \"release\".");
     }
 
     #[test]
@@ -652,7 +720,7 @@ mod tests {
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let id = crate::core::notes::add(&mut conn, "long", &body).unwrap();
+        let id = crate::core::notes::add(&mut conn, db::PERSONAL, "long", &body).unwrap();
         let note = Ref::Note(id);
 
         let mut read_back = String::new();

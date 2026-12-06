@@ -7,9 +7,11 @@
 //! Settings View - API keys and configuration
 
 use crate::core::api::list_models;
+use crate::core::db;
 use crate::core::models::{
     ModelInfo, default_vision_model, models_for_provider, stt_models_for_provider,
 };
+use crate::core::projects::Project;
 use crate::core::state::{
     AiProvider, LIVE_CHUNK_MAX_SECS, LIVE_CHUNK_MIN_SECS, ProviderConfig, Settings, SttProvider,
 };
@@ -613,6 +615,131 @@ fn appearance_group(store: &Store) -> adw::PreferencesGroup {
     group
 }
 
+/// Projects with their MCP access and the commands that connect MCP clients
+fn projects_group(store: &Store) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Projects");
+    group.set_description(Some(
+        "New conversations, meetings and notes go to the project chosen in the header. \
+         An MCP client such as Claude Code or Codex reads a project while its MCP access is on \
+         and may send what it reads to its AI provider.",
+    ));
+
+    let new_project = adw::EntryRow::new();
+    new_project.set_title("New project");
+    new_project.set_show_apply_button(true);
+    let store_c = store.clone();
+    new_project.connect_apply(move |row| match store_c.add_project(&row.text()) {
+        Ok(()) => row.set_text(""),
+        Err(e) => super::show_error(row, "Project not added", &e),
+    });
+    group.add(&new_project);
+
+    let rows: Rc<RefCell<Vec<adw::ExpanderRow>>> = Rc::default();
+    let fill = {
+        let (group, store) = (group.clone(), store.clone());
+        move || {
+            for row in rows.borrow_mut().drain(..) {
+                group.remove(&row);
+            }
+            let projects = store.projects().unwrap_or_else(|e| {
+                tracing::error!("Failed to list projects: {e:#}");
+                Vec::new()
+            });
+            for project in projects {
+                let row = project_row(&store, project);
+                group.add(&row);
+                rows.borrow_mut().push(row);
+            }
+        }
+    };
+    fill();
+    store.connect_projects_changed(fill);
+    group
+}
+
+fn project_row(store: &Store, project: Project) -> adw::ExpanderRow {
+    let mcp_state = |on| {
+        if on {
+            "MCP access on"
+        } else {
+            "MCP access off"
+        }
+    };
+    let row = adw::ExpanderRow::new();
+    row.set_use_markup(false);
+    row.set_title(&project.name);
+    row.set_subtitle(mcp_state(project.mcp_access));
+
+    let name = adw::EntryRow::new();
+    name.set_title("Name");
+    name.set_text(&project.name);
+    name.set_show_apply_button(true);
+    let (store_c, id) = (store.clone(), project.id);
+    name.connect_apply(move |entry| {
+        if let Err(e) = store_c.rename_project(id, &entry.text()) {
+            super::show_error(entry, "Project not renamed", &e);
+        }
+    });
+    row.add_row(&name);
+
+    let access = switch_row(
+        "MCP access",
+        "MCP clients can search and read this project",
+        project.mcp_access,
+    );
+    let (store_c, row_c) = (store.clone(), row.clone());
+    let reverting = Cell::new(false);
+    access.connect_active_notify(move |switch| {
+        let on = switch.is_active();
+        if reverting.get() {
+            return;
+        }
+        match store_c.set_mcp_access(id, on) {
+            Ok(()) => row_c.set_subtitle(mcp_state(on)),
+            Err(e) => {
+                reverting.set(true);
+                switch.set_active(!on);
+                reverting.set(false);
+                super::show_error(switch, "MCP access not changed", &e);
+            }
+        }
+    });
+    row.add_row(&access);
+
+    for (client, title) in [("claude", "Claude Code"), ("codex", "Codex")] {
+        let command = crate::mcp::add_command(client, &project);
+        let line = adw::ActionRow::new();
+        line.set_title(title);
+        line.set_subtitle(&glib::markup_escape_text(&command));
+        line.set_subtitle_selectable(true);
+        let copy = gtk4::Button::from_icon_name("edit-copy-symbolic");
+        copy.set_valign(gtk4::Align::Center);
+        copy.add_css_class("flat");
+        copy.set_tooltip_text(Some("Copy the command that connects this project"));
+        copy.connect_clicked(move |btn| btn.clipboard().set_text(&command));
+        line.add_suffix(&copy);
+        row.add_row(&line);
+    }
+
+    if project.id != db::PERSONAL {
+        let delete = gtk4::Button::with_label("Delete Project");
+        delete.add_css_class("destructive-action");
+        delete.set_halign(gtk4::Align::End);
+        delete.set_margin_top(8);
+        delete.set_margin_bottom(8);
+        delete.set_margin_end(8);
+        let store_c = store.clone();
+        delete.connect_clicked(move |btn| {
+            if let Err(e) = store_c.delete_project(id) {
+                super::show_error(btn, "Project not deleted", &e);
+            }
+        });
+        row.add_row(&delete);
+    }
+    row
+}
+
 /// Build the settings view
 pub fn build(store: Store) -> GtkBox {
     let page = adw::PreferencesPage::new();
@@ -623,6 +750,7 @@ pub fn build(store: Store) -> GtkBox {
     page.add(&stt_group(&store));
     page.add(&live_group(&store));
     page.add(&appearance_group(&store));
+    page.add(&projects_group(&store));
 
     // Wrap in ScrolledWindow to allow vertical resize
     let scroll = ScrolledWindow::builder()

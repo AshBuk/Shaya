@@ -120,6 +120,8 @@ pub struct Settings {
     pub window_y: i32,
     pub window_width: i32,
     pub window_height: i32,
+    /// The project new conversations, meetings and notes go to, and the lists show
+    pub project: i64,
 }
 
 /// API key and model of one provider. A missing model takes the provider's default on load.
@@ -341,6 +343,7 @@ impl Default for Settings {
             window_y: 100,
             window_width: 400,
             window_height: 550,
+            project: crate::core::db::PERSONAL,
         }
     }
 }

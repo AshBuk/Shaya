@@ -41,6 +41,11 @@ pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
         move |entry| rebuild_content(&content, &store, &entry.text())
     });
 
+    store.connect_projects_changed({
+        let (content, store, search) = (content.clone(), store.clone(), search.clone());
+        move || rebuild_content(&content, &store, &search.text())
+    });
+
     // Auto-refresh when view becomes visible
     stack.connect_visible_child_name_notify(move |s| {
         if s.visible_child_name().as_deref() == Some("history") {
@@ -73,7 +78,7 @@ fn rebuild_content(container: &GtkBox, store: &Store, query: &str) {
         None => status_page(
             "edit-find-symbolic",
             "No Matches",
-            "No saved message contains these words",
+            "No saved conversation contains these words",
         ),
     };
 

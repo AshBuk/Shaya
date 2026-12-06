@@ -209,12 +209,12 @@ fn recover_in(conn: &mut Connection, base: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every meeting, newest first
-pub fn list(conn: &Connection) -> Result<Vec<Meeting>> {
+/// The meetings of `project`, newest first
+pub fn list(conn: &Connection, project: i64) -> Result<Vec<Meeting>> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM meeting ORDER BY started_at DESC, id DESC"
+        "SELECT {COLUMNS} FROM meeting WHERE project = ?1 ORDER BY started_at DESC, id DESC"
     ))?;
-    let rows = stmt.query_map([], Meeting::from_row)?;
+    let rows = stmt.query_map([project], Meeting::from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -224,14 +224,14 @@ fn get(conn: &Connection, id: i64) -> Result<Option<Meeting>> {
     Ok(stmt.query_row([id], Meeting::from_row).optional()?)
 }
 
-/// Save a new meeting and return its ID
-pub fn add(conn: &mut Connection, meeting: &Meeting) -> Result<i64> {
+/// Save a new meeting in `project` and return its ID
+pub fn add(conn: &mut Connection, project: i64, meeting: &Meeting) -> Result<i64> {
     db::write(conn, |tx| {
         tx.execute(
             "INSERT INTO meeting (project, dir, title, started_at, duration_secs, status, has_mic, last_error)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
-                db::PERSONAL,
+                project,
                 meeting.dir,
                 meeting.title,
                 meeting.started_at.timestamp_millis(),
@@ -437,7 +437,7 @@ mod tests {
 
     fn added(conn: &mut Connection) -> Meeting {
         let mut meeting = Meeting::new(true);
-        meeting.id = add(conn, &meeting).unwrap();
+        meeting.id = add(conn, db::PERSONAL, &meeting).unwrap();
         meeting
     }
 
@@ -456,7 +456,7 @@ mod tests {
             projects: &[db::PERSONAL],
             dates: None,
         };
-        db::search(conn, &query, 80, 10)
+        db::search(conn, &query, 80, 0..10)
             .unwrap()
             .into_iter()
             .map(|h| (h.kind, h.id))

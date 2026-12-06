@@ -36,6 +36,8 @@ https://github.com/user-attachments/assets/f784e2ab-19d0-4e37-95b7-e8a60eb7ab86
 | **Prompt Library** | Manage and switch system prompts for different scenarios |
 | **Notes** | Markdown notes with live preview, stored with the rest of your text |
 | **Conversation History** | Browse, continue, or delete past sessions |
+| **Projects** | Conversations, meetings and notes belong to a project chosen in the header |
+| **MCP for Agents** | Claude Code, Codex Antigravity and other MCP clients search and read your conversations, meetings and notes |
 | **Appearance** | Adjustable opacity, light/dark theme |
 | **Quick Toggle** | Running `shaya` again shows or hides the window, see [OVERLAY_GUIDE](docs/OVERLAY_GUIDE.md#toggle-shortcut) |
 | **Privacy** | BYOK (bring your own key): no account and no Shaya servers. Requests go directly to the provider you choose or to a server you run, everything else stays on your machine |
@@ -67,6 +69,19 @@ Choose OpenAI-compatible as the provider in Settings and enter the server URL. T
 | vLLM | `http://127.0.0.1:8000/v1` |
 
 Screenshots reach a local model when it reads images. For llama.cpp that means a server started with `--mmproj`, or a model loaded with `-hf` that ships one. For a text-only model, turn off Reads Images in Settings and screenshots go to the image model of a cloud provider.
+
+## Agents over MCP
+
+`shaya mcp` runs Shaya as an MCP server on stdin and stdout. The agent starts it, and the overlay does not need to be running. It has three read-only tools: `context_search` finds words in conversations, meeting transcripts, meeting analysis and notes, `context_read` opens a source by its ID, and `context_list` lists sources by date.
+
+An agent reads a project only while its MCP access is on. Turn it on in Settings, Projects, and copy the command for your client from the same place, for example:
+
+```bash
+claude mcp add shaya -- shaya mcp
+codex mcp add shaya-work -- shaya mcp --project Work
+```
+
+Without `--project` the server reads Personal, and `--include-personal` adds Personal to the named projects. Access is checked on every call, so turning it off takes effect at once. The agent may send what it reads to its AI provider.
 
 ## ✦ Installation
 

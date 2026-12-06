@@ -76,9 +76,20 @@ END;
 CREATE TRIGGER message_search_delete AFTER DELETE ON message BEGIN
     DELETE FROM search WHERE rowid = (old.id << 3) | 1;
 END;
+CREATE TRIGGER conversation_search_insert AFTER INSERT ON conversation BEGIN
+    INSERT INTO search (rowid, body, kind, project)
+    VALUES ((new.id << 3) | 5, new.title, 5, new.project);
+END;
+CREATE TRIGGER conversation_search_title AFTER UPDATE OF title ON conversation BEGIN
+    UPDATE search SET body = new.title WHERE rowid = (new.id << 3) | 5;
+END;
 CREATE TRIGGER conversation_search_project AFTER UPDATE OF project ON conversation BEGIN
     UPDATE search SET project = new.project
-    WHERE rowid IN (SELECT (id << 3) | 1 FROM message WHERE conversation = new.id);
+    WHERE rowid = (new.id << 3) | 5
+       OR rowid IN (SELECT (id << 3) | 1 FROM message WHERE conversation = new.id);
+END;
+CREATE TRIGGER conversation_search_delete AFTER DELETE ON conversation BEGIN
+    DELETE FROM search WHERE rowid = (old.id << 3) | 5;
 END;
 
 CREATE TABLE note (
@@ -137,9 +148,14 @@ CREATE TRIGGER segment_search_delete AFTER DELETE ON segment BEGIN
     DELETE FROM search WHERE rowid = (old.id << 3) | 3;
 END;
 
-CREATE TRIGGER meeting_search_insert AFTER INSERT ON meeting WHEN new.analysis IS NOT NULL BEGIN
+CREATE TRIGGER meeting_search_insert AFTER INSERT ON meeting BEGIN
     INSERT INTO search (rowid, body, kind, project)
-    VALUES ((new.id << 3) | 4, new.analysis, 4, new.project);
+    VALUES ((new.id << 3) | 6, new.title, 6, new.project);
+    INSERT INTO search (rowid, body, kind, project)
+    SELECT (new.id << 3) | 4, new.analysis, 4, new.project WHERE new.analysis IS NOT NULL;
+END;
+CREATE TRIGGER meeting_search_title AFTER UPDATE OF title ON meeting BEGIN
+    UPDATE search SET body = new.title WHERE rowid = (new.id << 3) | 6;
 END;
 CREATE TRIGGER meeting_search_analysis AFTER UPDATE OF analysis ON meeting BEGIN
     DELETE FROM search WHERE rowid = (new.id << 3) | 4;
@@ -148,11 +164,11 @@ CREATE TRIGGER meeting_search_analysis AFTER UPDATE OF analysis ON meeting BEGIN
 END;
 CREATE TRIGGER meeting_search_project AFTER UPDATE OF project ON meeting BEGIN
     UPDATE search SET project = new.project
-    WHERE rowid = (new.id << 3) | 4
+    WHERE rowid IN ((new.id << 3) | 4, (new.id << 3) | 6)
        OR rowid IN (SELECT (id << 3) | 3 FROM segment WHERE meeting = new.id);
 END;
 CREATE TRIGGER meeting_search_delete AFTER DELETE ON meeting BEGIN
-    DELETE FROM search WHERE rowid = (old.id << 3) | 4;
+    DELETE FROM search WHERE rowid IN ((old.id << 3) | 4, (old.id << 3) | 6);
 END;
 ";
 
@@ -167,6 +183,10 @@ pub enum Kind {
     Segment = 3,
     /// The analysis of a meeting, by the meeting ID
     Analysis = 4,
+    /// The title of a conversation
+    Conversation = 5,
+    /// The title of a meeting
+    Meeting = 6,
 }
 
 impl Kind {
@@ -176,6 +196,8 @@ impl Kind {
             2 => Some(Self::Note),
             3 => Some(Self::Segment),
             4 => Some(Self::Analysis),
+            5 => Some(Self::Conversation),
+            6 => Some(Self::Meeting),
             _ => None,
         }
     }
@@ -283,42 +305,37 @@ pub struct Hit {
 /// that contains brackets or markup cannot be taken for a mark.
 pub const MARK: (&str, &str) = ("\u{2}", "\u{3}");
 
-/// Every project ID, for a search the user runs over all of them
-pub fn projects(conn: &Connection) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare_cached("SELECT id FROM project")?;
-    let ids = stmt.query_map([], |r| r.get(0))?;
-    Ok(ids.collect::<rusqlite::Result<_>>()?)
-}
-
 /// What to look for and where
 pub struct Query<'a> {
     /// Words that must all occur, in any order, as substrings of the text
     pub words: &'a str,
     pub kinds: &'a [Kind],
     pub projects: &'a [i64],
-    /// Only sources dated in this range, Unix milliseconds: a message by its
-    /// conversation, a note by its last change, meeting text by the meeting start
+    /// Only sources dated in this range, Unix milliseconds: conversation text by
+    /// the conversation start, a note by its last change, meeting text by the
+    /// meeting start
     pub dates: Option<Range<i64>>,
 }
 
 /// The time a `search` row is dated by, see [`Query::dates`]
-const SOURCE_TIME: &str = "CASE kind
-    WHEN 1 THEN (SELECT c.created_at FROM message m JOIN conversation c ON c.id = m.conversation
-                 WHERE m.id = search.rowid >> 3)
-    WHEN 2 THEN (SELECT updated_at FROM note WHERE id = search.rowid >> 3)
-    WHEN 3 THEN (SELECT mt.started_at FROM segment s JOIN meeting mt ON mt.id = s.meeting
-                 WHERE s.id = search.rowid >> 3)
-    WHEN 4 THEN (SELECT started_at FROM meeting WHERE id = search.rowid >> 3)
+const SOURCE_TIME: &str = "CASE
+    WHEN kind = 1 THEN (SELECT c.created_at FROM message m
+                        JOIN conversation c ON c.id = m.conversation WHERE m.id = search.rowid >> 3)
+    WHEN kind = 2 THEN (SELECT updated_at FROM note WHERE id = search.rowid >> 3)
+    WHEN kind = 3 THEN (SELECT mt.started_at FROM segment s JOIN meeting mt ON mt.id = s.meeting
+                        WHERE s.id = search.rowid >> 3)
+    WHEN kind IN (4, 6) THEN (SELECT started_at FROM meeting WHERE id = search.rowid >> 3)
+    WHEN kind = 5 THEN (SELECT created_at FROM conversation WHERE id = search.rowid >> 3)
 END";
 
-/// The best `limit` hits for `query`, each with about `snippet_chars` characters
-/// of text. A word shorter than three characters cannot use the trigram index and
-/// is matched by a scan.
+/// The hits for `query` at `ranks`, best first, each with about `snippet_chars`
+/// characters of text. A word shorter than three characters cannot use the
+/// trigram index and is matched by a scan.
 pub fn search(
     conn: &Connection,
     query: &Query,
     snippet_chars: usize,
-    limit: usize,
+    ranks: Range<usize>,
 ) -> Result<Vec<Hit>> {
     let words: Vec<&str> = query.words.split_whitespace().collect();
     if words.is_empty() || query.kinds.is_empty() || query.projects.is_empty() {
@@ -373,8 +390,8 @@ pub fn search(
     } else {
         " ORDER BY rank"
     });
-    sql.push_str(" LIMIT ?");
-    values.push((limit as i64).into());
+    sql.push_str(" LIMIT ? OFFSET ?");
+    values.extend([(ranks.len() as i64).into(), (ranks.start as i64).into()]);
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
@@ -463,7 +480,7 @@ mod tests {
     }
 
     fn found(conn: &Connection, query: &str) -> Vec<i64> {
-        search(conn, &messages(query), 80, 10)
+        search(conn, &messages(query), 80, 0..10)
             .unwrap()
             .into_iter()
             .map(|h| h.id)
@@ -604,12 +621,49 @@ mod tests {
     }
 
     #[test]
+    fn a_title_follows_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut conn, _) = db_in(&dir);
+        let (id, _) = conversation(&mut conn, PERSONAL, &["body"]);
+        let titles = |conn: &Connection, words| -> Vec<i64> {
+            let query = Query {
+                kinds: &[Kind::Conversation],
+                ..messages(words)
+            };
+            let hits = search(conn, &query, 80, 0..10).unwrap();
+            hits.into_iter().map(|h| h.id).collect()
+        };
+        assert_eq!(titles(&conn, "chat"), [id]);
+
+        conn.execute(
+            "UPDATE conversation SET title = 'budget' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        assert!(titles(&conn, "chat").is_empty());
+        assert_eq!(titles(&conn, "budget"), [id]);
+
+        conn.execute("INSERT INTO project (id, name) VALUES (2, 'Work')", [])
+            .unwrap();
+        conn.execute("UPDATE conversation SET project = 2 WHERE id = ?1", [id])
+            .unwrap();
+        assert!(titles(&conn, "budget").is_empty());
+
+        conn.execute("DELETE FROM conversation WHERE id = ?1", [id])
+            .unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM search", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
     fn a_snippet_marks_the_match() {
         let dir = tempfile::tempdir().unwrap();
         let (mut conn, _) = db_in(&dir);
         conversation(&mut conn, PERSONAL, &["we chose SQLite for storage"]);
 
-        let hit = &search(&conn, &messages("sqlite"), 80, 10).unwrap()[0];
+        let hit = &search(&conn, &messages("sqlite"), 80, 0..10).unwrap()[0];
         assert_eq!(hit.kind, Kind::Message);
         let marked = format!("{}SQLite{}", MARK.0, MARK.1);
         assert!(hit.snippet.contains(&marked), "{:?}", hit.snippet);
@@ -622,7 +676,7 @@ mod tests {
         let body = format!("{} needle {}", "a".repeat(500), "b".repeat(500));
         conversation(&mut conn, PERSONAL, &[&body]);
 
-        let hit = &search(&conn, &messages("needle"), 40, 10).unwrap()[0];
+        let hit = &search(&conn, &messages("needle"), 40, 0..10).unwrap()[0];
         let marked = format!("{}needle{}", MARK.0, MARK.1);
         assert!(hit.snippet.contains(&marked), "{:?}", hit.snippet);
         assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
@@ -647,7 +701,7 @@ mod tests {
             dates: Some(2_000..6_000),
             ..messages("release")
         };
-        let ids: Vec<i64> = search(&conn, &query, 80, 10)
+        let ids: Vec<i64> = search(&conn, &query, 80, 0..10)
             .unwrap()
             .into_iter()
             .map(|h| h.id)
@@ -675,7 +729,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 100);
         assert_eq!(
-            search(&conn, &messages("parallel"), 80, 1000)
+            search(&conn, &messages("parallel"), 80, 0..1000)
                 .unwrap()
                 .len(),
             100

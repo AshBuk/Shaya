@@ -124,6 +124,9 @@ pub fn build(store: Store, stack: &adw::ViewStack) -> GtkBox {
             list_c.rebuild();
         }
     });
+    let list_c = list.clone();
+    list.store
+        .connect_projects_changed(move || list_c.rebuild());
 
     vbox
 }
@@ -242,10 +245,10 @@ fn build_controls(recorder: &Rc<RefCell<Option<MeetingRecorder>>>, list: &Meetin
             list_c.rebuild();
         } else {
             // Start recording
-            let record_mic = mic_c.is_active();
+            let (project, record_mic) = (list_c.store.project(), mic_c.is_active());
             match list_c
                 .store
-                .with_db(|c| MeetingRecorder::start(c, record_mic))
+                .with_db(|c| MeetingRecorder::start(c, project, record_mic))
             {
                 Ok(rec) => {
                     *recorder_c.borrow_mut() = Some(rec);
@@ -307,9 +310,10 @@ impl MeetingList {
             container.remove(&child);
         }
 
+        let project = self.store.project();
         let meetings = self
             .store
-            .with_db(|c| meeting::list(c))
+            .with_db(|c| meeting::list(c, project))
             .unwrap_or_else(|e| {
                 self.show_notice(&format!("Meetings are unavailable: {e:#}"));
                 Vec::new()

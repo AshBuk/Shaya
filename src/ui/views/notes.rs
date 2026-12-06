@@ -6,7 +6,7 @@
 
 //! Notes View - Markdown notes with a live preview
 
-use super::chat;
+use super::{chat, show_error, window_of};
 use crate::core::notes::Note;
 use crate::ui::store::Store;
 use adw::prelude::*;
@@ -34,6 +34,9 @@ pub fn build(store: Store) -> GtkBox {
         paned_pos: Rc::new(Cell::new(200)),
     };
     view.rebuild();
+    let view_c = view.clone();
+    view.store
+        .connect_projects_changed(move || view_c.rebuild());
 
     vbox
 }
@@ -309,20 +312,4 @@ impl View {
             dialog.present(Some(&window));
         }
     }
-}
-
-fn window_of(widget: &impl IsA<gtk4::Widget>) -> Option<gtk4::Window> {
-    widget
-        .root()
-        .and_then(|r| r.downcast::<gtk4::Window>().ok())
-}
-
-fn show_error(widget: &impl IsA<gtk4::Widget>, title: &str, error: &anyhow::Error) {
-    let dialog = adw::MessageDialog::new(
-        window_of(widget).as_ref(),
-        Some(title),
-        Some(&format!("{error:#}")),
-    );
-    dialog.add_response("close", "Close");
-    dialog.present();
 }
