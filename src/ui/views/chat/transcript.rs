@@ -143,6 +143,13 @@ impl Transcript {
         copy.add_css_class("message-actions");
         copy.set_halign(Align::Start);
         root.append(&copy);
+        // A text view can be measured before it lays out its text and keep a height
+        // of zero, so the reply stays hidden until the next message. Its layout runs
+        // at a higher priority than this idle, so measuring again here sees the text.
+        glib::idle_add_local_once({
+            let root = root.clone();
+            move || root.queue_resize()
+        });
         root
     }
 
