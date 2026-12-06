@@ -387,7 +387,7 @@ pub fn format_duration(secs: u64) -> String {
 }
 
 /// A transcript line as shown, with its source when the meeting has several
-fn labelled(source: Option<&str>, text: &str) -> String {
+pub fn labelled(source: Option<&str>, text: &str) -> String {
     match source {
         Some("mic") => format!("[Mic] {text}"),
         Some(_) => format!("[System] {text}"),

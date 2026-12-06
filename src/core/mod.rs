@@ -9,6 +9,7 @@
 pub mod api;
 pub mod audio;
 pub mod capture;
+pub mod context;
 pub mod db;
 pub mod history;
 pub mod live;

@@ -52,6 +52,11 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Database: bundled SQLite with FTS5
 rusqlite = { version = "0.43", features = ["bundled"] }
 
+# MCP server for `shaya mcp`; Tokio runs only in that process
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"] }
+schemars = "1"
+tokio = { version = "1.54", features = ["rt"] }
+
 [dev-dependencies]
 tempfile = "3"
 

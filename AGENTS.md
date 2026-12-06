@@ -15,6 +15,7 @@ The code is the documentation of its structure. These rules are not visible from
 - Views change the saved state only through `Store::update`, which saves after a delay. Editors that report the result call `Store::save_now`.
 - User text lives in SQLite (`core::db`), binary data in files. Each process and background task opens its own connection; every write goes through `db::write`, which starts with `BEGIN IMMEDIATE`. Search follows the tables through triggers in the same transaction.
 - User data directories are `0700` and files with user text `0600`, through `core::utils`. Temporary audio, screenshots, the lock and debug logs live in `$XDG_RUNTIME_DIR/shaya`.
+- `shaya mcp` is handled before GTK and `lock::acquire()`. Its stdout carries only MCP, logs go to stderr. Tokio runs only in that process. Read operations for agents live in `core::context` and take the projects the connection may see.
 - Overlay behavior depends on the compositor; see `docs/OVERLAY_GUIDE.md`.
 - `docs/internal/` holds working documents and is not committed.
 
