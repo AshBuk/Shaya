@@ -1,6 +1,6 @@
 [package]
 name = "shaya"
-version = "0.2.0"
+version = "0.3.0"
 description = "AI overlay agent for Linux with a local memory."
 authors = ["Asher Buk"]
 license = "Apache-2.0"

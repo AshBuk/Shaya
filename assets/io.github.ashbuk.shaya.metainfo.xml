@@ -69,6 +69,9 @@
     <binary>shaya</binary>
   </provides>
   <releases>
+    <release version="0.3.0" date="2026-12-06">
+      <description><p>Projects with a local database and memory, MCP server for other agents</p></description>
+    </release>
     <release version="0.2.0" date="2026-12-03">
       <description><p>Separate API key for the image model, history in its own files</p></description>
     </release>
