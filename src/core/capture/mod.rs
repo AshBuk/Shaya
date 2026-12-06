@@ -315,6 +315,7 @@ async fn take_gnome_wayland_screenshot_portal(output: &Path) -> Result<bool> {
         .context("Portal returned invalid request handle")?;
     // A portal that ignores handle_token picks its own path.
     if handle_path != expected_path {
+        request.pending = false;
         request = PortalRequest::subscribe(&connection, &handle_path);
     }
 
@@ -354,9 +355,14 @@ fn portal_request_path(connection: &gio::DBusConnection, token: &str) -> String 
     format!("/org/freedesktop/portal/desktop/request/{sender}/{token}")
 }
 
-/// Subscription to the Response signal of one portal request.
+/// Subscription to the Response signal of one portal request. Dropped before
+/// the response, it closes the request, and with it the portal's dialog.
 struct PortalRequest {
     result: SharedPortalResult,
+    connection: gio::DBusConnection,
+    path: String,
+    /// No response yet; a portal that chose another path clears it
+    pending: bool,
     _subscription: gio::SignalSubscription,
 }
 
@@ -381,20 +387,43 @@ impl PortalRequest {
         );
         Self {
             result,
+            connection: connection.clone(),
+            path: handle_path.to_owned(),
+            pending: true,
             _subscription: subscription,
         }
     }
 
-    async fn wait(self, timeout: Duration) -> Result<PortalResponse> {
+    async fn wait(mut self, timeout: Duration) -> Result<PortalResponse> {
         let started = Instant::now();
         loop {
             if let Some(done) = self.result.borrow_mut().take() {
+                self.pending = false;
                 return done;
             }
             if started.elapsed() >= timeout {
                 bail!("Portal screenshot timed out");
             }
             glib::timeout_future(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for PortalRequest {
+    fn drop(&mut self) {
+        if self.pending {
+            self.connection.call(
+                Some("org.freedesktop.portal.Desktop"),
+                &self.path,
+                "org.freedesktop.portal.Request",
+                "Close",
+                None,
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+                |_| {},
+            );
         }
     }
 }

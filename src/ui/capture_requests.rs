@@ -43,8 +43,6 @@ enum Answer {
     Always,
     Deny,
     Timeout,
-    /// The client closed the connection
-    Gone,
 }
 
 struct Requests {
@@ -121,7 +119,7 @@ async fn handle(requests: &Rc<Requests>, connection: &gio::SocketConnection) -> 
                 request.version
             ),
         },
-        Ok(request) => match screenshot_for(requests, &request, &input).await {
+        Ok(request) => match unless_gone(&input, screenshot_for(requests.clone(), request)).await {
             Some(reply) => reply,
             None => return Ok(()),
         },
@@ -158,37 +156,73 @@ async fn read_line(input: &gio::InputStream) -> Result<Option<String>> {
     }
 }
 
-/// The reply to `request`, `None` when the client went away
-async fn screenshot_for(
-    requests: &Rc<Requests>,
-    request: &Request,
+/// Run `work` until it ends or the client closes the connection, which is how
+/// a cancelled call ends. `None` when the client went first; `work` is then
+/// dropped, which closes its question or the desktop's screenshot dialog.
+async fn unless_gone<T: 'static>(
     input: &gio::InputStream,
-) -> Option<Reply> {
+    work: impl Future<Output = T> + 'static,
+) -> Option<T> {
+    let (sender, receiver) = oneshot::channel();
+    let sender = Rc::new(RefCell::new(Some(sender)));
+    let finish = move |result: Option<T>| {
+        if let Some(sender) = sender.borrow_mut().take() {
+            let _ = sender.send(result);
+        }
+    };
+    let work = glib::spawn_future_local({
+        let finish = finish.clone();
+        async move { finish(Some(work.await)) }
+    });
+    // The client sends nothing more; the read ends when it closes.
+    let gone = glib::spawn_future_local({
+        let input = input.clone();
+        async move {
+            let _ = input.read_future(vec![0; 1], glib::Priority::DEFAULT).await;
+            finish(None);
+        }
+    });
+    let result = receiver.await.ok().flatten();
+    work.abort();
+    gone.abort();
+    result
+}
+
+/// Clears the question flag also when the request is dropped while it waits
+struct Asking(Rc<Requests>);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.asking.set(false);
+    }
+}
+
+async fn screenshot_for(requests: Rc<Requests>, request: Request) -> Reply {
     let project = match requests.store.projects() {
         Ok(projects) => projects.into_iter().find(|p| p.id == request.project),
         Err(e) => {
-            return Some(Reply::Failed {
+            return Reply::Failed {
                 error: format!("{e:#}"),
-            });
+            };
         }
     };
     let Some(project) = project else {
-        return Some(Reply::Failed {
+        return Reply::Failed {
             error: "The project no longer exists".to_owned(),
-        });
+        };
     };
     let allowed = project.capture_access || requests.allowed.borrow().contains(&project.id);
     if !allowed {
         if requests.asking.get() {
-            return Some(Reply::Busy);
+            return Reply::Busy;
         }
         requests.asking.set(true);
-        let answer = ask(&request.client, &project.name, input).await;
-        requests.asking.set(false);
+        let asking = Asking(requests.clone());
+        let answer = ask(&request.client, &project.name).await;
+        drop(asking);
         match answer {
-            Answer::Deny => return Some(Reply::Denied),
-            Answer::Timeout => return Some(Reply::Timeout),
-            Answer::Gone => return None,
+            Answer::Deny => return Reply::Denied,
+            Answer::Timeout => return Reply::Timeout,
             Answer::Once => {}
             Answer::UntilRestart => {
                 requests.allowed.borrow_mut().insert(project.id);
@@ -201,7 +235,7 @@ async fn screenshot_for(
         }
         glib::timeout_future(HIDE_DELAY).await;
     }
-    Some(match take().await {
+    match take().await {
         Ok(Some(screenshot)) => {
             if allowed {
                 notice(&format!("Screenshot taken for {}", request.client));
@@ -215,7 +249,7 @@ async fn screenshot_for(
         Err(e) => Reply::Failed {
             error: format!("{e:#}"),
         },
-    })
+    }
 }
 
 /// The whole screen, scaled down. `None` when the desktop's own screenshot
@@ -239,8 +273,8 @@ async fn take() -> Result<Option<Screenshot>> {
         .map(Some)
 }
 
-/// Ask the user, until they answer, the time runs out or the client goes away
-async fn ask(client: &str, project: &str, input: &gio::InputStream) -> Answer {
+/// Ask the user until they answer or the time runs out
+async fn ask(client: &str, project: &str) -> Answer {
     let (sender, receiver) = oneshot::channel();
     let sender = Rc::new(RefCell::new(Some(sender)));
     let answer = move |answer: Answer| {
@@ -248,29 +282,20 @@ async fn ask(client: &str, project: &str, input: &gio::InputStream) -> Answer {
             let _ = sender.send(answer);
         }
     };
+    let _window = Closing(question(client, project, answer));
+    match glib::future_with_timeout(socket::ANSWER_TIMEOUT, receiver).await {
+        Ok(answer) => answer.unwrap_or(Answer::Deny),
+        Err(_) => Answer::Timeout,
+    }
+}
 
-    let window = question(client, project, answer.clone());
-    let timeout = glib::spawn_future_local({
-        let answer = answer.clone();
-        async move {
-            glib::timeout_future(socket::ANSWER_TIMEOUT).await;
-            answer(Answer::Timeout);
-        }
-    });
-    // The client sends nothing more; the read ends when it closes.
-    let gone = glib::spawn_future_local({
-        let (input, answer) = (input.clone(), answer.clone());
-        async move {
-            let _ = input.read_future(vec![0; 1], glib::Priority::DEFAULT).await;
-            answer(Answer::Gone);
-        }
-    });
+/// Closes the question when it is answered or the request is dropped
+struct Closing(gtk4::Window);
 
-    let result = receiver.await.unwrap_or(Answer::Gone);
-    timeout.abort();
-    gone.abort();
-    window.close();
-    result
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// The question window. Closing it denies.
