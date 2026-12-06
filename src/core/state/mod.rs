@@ -419,6 +419,9 @@ pub struct Session {
     /// Changes whenever the open chat is replaced, so a request that finishes
     /// later can tell its result belongs to a chat that is gone.
     pub chat_generation: u64,
+    /// The project the open chat belongs to, set when the user switches projects
+    /// with the chat open; until then it belongs to the current project
+    pub chat_project: Option<i64>,
     /// Why saved settings or conversations could not be loaded, for the user
     pub load_errors: Vec<String>,
 }
@@ -428,6 +431,7 @@ impl Session {
     pub fn replace_chat(&mut self, messages: Vec<Message>) {
         self.current_messages = messages;
         self.chat_generation += 1;
+        self.chat_project = None;
     }
 }
 

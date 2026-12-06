@@ -157,6 +157,11 @@ mod tests {
         delete(&mut conn, work).unwrap();
         let names: Vec<_> = list(&conn).unwrap().into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["Personal"]);
+        assert_ne!(
+            add(&mut conn, "Next").unwrap(),
+            work,
+            "an ID is never reused"
+        );
     }
 
     #[test]

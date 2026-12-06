@@ -39,7 +39,8 @@ const KIND_BITS: u32 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE project (
-    id INTEGER PRIMARY KEY,
+    -- Never reused: MCP connections and screenshot permissions hold the ID
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     mcp_access INTEGER NOT NULL DEFAULT 0,
     capture_access INTEGER NOT NULL DEFAULT 0

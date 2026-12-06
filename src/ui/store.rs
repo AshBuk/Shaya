@@ -137,9 +137,20 @@ impl Store {
 
     pub fn set_project(&self, id: i64) {
         if id != self.project() {
-            self.update(|s| s.settings.project = id);
+            self.switch_project(id);
             self.projects_changed();
         }
+    }
+
+    /// Make `id` current. An open chat stays in the project it started in.
+    fn switch_project(&self, id: i64) {
+        let previous = self.project();
+        let mut session = self.session_mut();
+        if !session.current_messages.is_empty() {
+            session.chat_project.get_or_insert(previous);
+        }
+        drop(session);
+        self.update(|s| s.settings.project = id);
     }
 
     /// Personal first, then the others by name
@@ -150,7 +161,7 @@ impl Store {
     /// Create a project and make it current
     pub fn add_project(&self, name: &str) -> anyhow::Result<()> {
         let id = self.with_db(|c| projects::add(c, name))?;
-        self.update(|s| s.settings.project = id);
+        self.switch_project(id);
         self.projects_changed();
         Ok(())
     }
@@ -165,8 +176,13 @@ impl Store {
     pub fn delete_project(&self, id: i64) -> anyhow::Result<()> {
         self.with_db(|c| projects::delete(c, id))?;
         if self.project() == id {
-            self.update(|s| s.settings.project = db::PERSONAL);
+            self.switch_project(db::PERSONAL);
         }
+        let mut session = self.session_mut();
+        if session.chat_project == Some(id) {
+            session.chat_project = Some(db::PERSONAL);
+        }
+        drop(session);
         self.projects_changed();
         Ok(())
     }
@@ -217,10 +233,11 @@ impl Store {
         self.with_db(|c| history::messages(c, id))
     }
 
-    /// Save the open chat as a new conversation. A failed save writes nothing,
-    /// so a retry cannot make it appear twice.
+    /// Save the open chat as a new conversation in its project. A failed save
+    /// writes nothing, so a retry cannot make it appear twice.
     pub fn save_conversation(&self, title: &str, messages: &[Message]) -> anyhow::Result<()> {
-        let project = self.project();
+        let pinned = self.session().chat_project;
+        let project = pinned.unwrap_or_else(|| self.project());
         self.with_db(|c| history::add(c, project, title, messages))
             .map(drop)
     }
@@ -381,6 +398,24 @@ mod tests {
 
         assert_eq!(store.history().unwrap()[0].title, "chat");
         assert!(!fs::read_to_string(path).unwrap().contains("chat"));
+    }
+
+    #[test]
+    fn an_open_chat_is_saved_to_the_project_it_started_in() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = store_in(&dir);
+        store.session_mut().current_messages.push(Message {
+            role: crate::core::state::Role::User,
+            content: "private".to_owned(),
+            image: None,
+        });
+
+        store.add_project("Shared").unwrap();
+        store.save_conversation("chat", &[]).unwrap();
+        assert!(store.history().unwrap().is_empty());
+        store.set_project(db::PERSONAL);
+        assert_eq!(store.history().unwrap()[0].title, "chat");
     }
 
     #[test]
