@@ -252,11 +252,11 @@ async fn screenshot_for(requests: Rc<Requests>, request: Request) -> Reply {
     }
 }
 
-/// The whole screen, scaled down. `None` when the desktop's own screenshot
-/// dialog was declined.
+/// The whole screen, scaled down, with no area to pick: the user has already
+/// allowed it. `None` when the desktop's own permission dialog was declined.
 async fn take() -> Result<Option<Screenshot>> {
     let screenshot = if capture::requires_async_portal() {
-        capture::take_screenshot_async().await?
+        capture::take_screenshot_async(false).await?
     } else {
         Some(
             gio::spawn_blocking(capture::take_screenshot)

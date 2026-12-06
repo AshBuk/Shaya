@@ -87,8 +87,10 @@ pub fn requires_async_portal() -> bool {
 }
 
 /// Async screenshot path for GNOME Wayland via XDG Desktop Portal.
-/// Returns `None` when the user cancels or denies the portal dialog.
-pub async fn take_screenshot_async() -> Result<Option<Screenshot>> {
+/// `interactive` lets the user pick the area in the portal dialog; otherwise
+/// the whole screen is taken. Returns `None` when the user cancels or denies
+/// the portal dialog.
+pub async fn take_screenshot_async(interactive: bool) -> Result<Option<Screenshot>> {
     if !requires_async_portal() {
         return take_screenshot().map(Some);
     }
@@ -96,7 +98,7 @@ pub async fn take_screenshot_async() -> Result<Option<Screenshot>> {
     let output_path = screenshot_path()?;
 
     tracing::info!("Taking GNOME Wayland screenshot via XDG portal");
-    if !take_gnome_wayland_screenshot_portal(&output_path).await? {
+    if !take_gnome_wayland_screenshot_portal(&output_path, interactive).await? {
         return Ok(None);
     }
     read_and_encode(&output_path).map(Some)
@@ -274,9 +276,9 @@ fn take_wayland_screenshot(output: &Path) -> Result<()> {
     ))
 }
 
-/// Full screenshot on GNOME Wayland via XDG Desktop Portal.
+/// Screenshot on GNOME Wayland via XDG Desktop Portal.
 /// Returns `Ok(true)` on success, `Ok(false)` when user cancelled/denied.
-async fn take_gnome_wayland_screenshot_portal(output: &Path) -> Result<bool> {
+async fn take_gnome_wayland_screenshot_portal(output: &Path, interactive: bool) -> Result<bool> {
     let proxy = gio::DBusProxy::for_bus_future(
         gio::BusType::Session,
         gio::DBusProxyFlags::NONE,
@@ -297,7 +299,7 @@ async fn take_gnome_wayland_screenshot_portal(output: &Path) -> Result<bool> {
         .unwrap_or(0);
     let token = format!("shaya_{}_{}", std::process::id(), nanos);
     opts.insert("handle_token".to_string(), token.to_variant());
-    opts.insert("interactive".to_string(), true.to_variant());
+    opts.insert("interactive".to_string(), interactive.to_variant());
 
     // Subscribe before calling: a quick answer can arrive before the call returns.
     let connection = proxy.connection();

@@ -191,7 +191,7 @@ pub fn handle_screenshot_click(button: &MenuButton, ctx: &ChatContext) {
         let ctx = ctx.clone();
         let scope = ChatScope::current(&ctx.store.session());
         glib::spawn_future_local(async move {
-            let result = capture::take_screenshot_async().await;
+            let result = capture::take_screenshot_async(true).await;
             button.set_sensitive(true);
             apply_capture(&ctx, scope, result, "Screenshot attached via portal");
         });

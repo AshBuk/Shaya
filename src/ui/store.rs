@@ -172,17 +172,23 @@ impl Store {
         Ok(())
     }
 
-    /// Delete an empty project; Personal becomes current in its place
+    /// Delete an empty project; Personal becomes current in its place. Refused
+    /// while the open chat belongs to it: saved elsewhere, it could reach
+    /// agents that the project kept out.
     pub fn delete_project(&self, id: i64) -> anyhow::Result<()> {
+        // A failed send empties the chat, but the next one keeps its project.
+        let session = self.session();
+        let chat = session
+            .chat_project
+            .or_else(|| (!session.current_messages.is_empty()).then(|| self.project()));
+        drop(session);
+        if chat == Some(id) {
+            anyhow::bail!("The open chat belongs to this project. Start a new chat first.");
+        }
         self.with_db(|c| projects::delete(c, id))?;
         if self.project() == id {
             self.switch_project(db::PERSONAL);
         }
-        let mut session = self.session_mut();
-        if session.chat_project == Some(id) {
-            session.chat_project = Some(db::PERSONAL);
-        }
-        drop(session);
         self.projects_changed();
         Ok(())
     }
@@ -416,6 +422,28 @@ mod tests {
         assert!(store.history().unwrap().is_empty());
         store.set_project(db::PERSONAL);
         assert_eq!(store.history().unwrap()[0].title, "chat");
+    }
+
+    #[test]
+    fn a_project_with_the_open_chat_is_not_deleted() {
+        let _context = main_context();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = store_in(&dir);
+        store.add_project("Closed").unwrap();
+        let closed = store.project();
+        store.session_mut().current_messages.push(Message {
+            role: crate::core::state::Role::User,
+            content: "private".to_owned(),
+            image: None,
+        });
+        store.set_project(db::PERSONAL);
+
+        assert!(store.delete_project(closed).is_err());
+        // As after a failed send
+        store.session_mut().current_messages.clear();
+        assert!(store.delete_project(closed).is_err());
+        store.session_mut().replace_chat(Vec::new());
+        store.delete_project(closed).unwrap();
     }
 
     #[test]
