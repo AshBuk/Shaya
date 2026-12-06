@@ -1,7 +1,7 @@
 [package]
 name = "shaya"
 version = "0.2.0"
-description = "Native AI assistant for Linux, built with Rust and GTK4."
+description = "AI overlay agent for Linux with a local memory."
 authors = ["Asher Buk"]
 license = "Apache-2.0"
 repository = "https://github.com/AshBuk/Shaya"

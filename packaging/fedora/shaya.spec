@@ -11,7 +11,7 @@
 Name:           shaya
 Version:        0.2.0
 Release:        1%{?dist}
-Summary:        Native AI assistant for Linux, built with Rust and GTK4
+Summary:        AI overlay agent for Linux with a local memory
 SourceLicense:  Apache-2.0
 # Bundled crates, from the license summary printed in %%build
 License:        Apache-2.0 AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR BSL-1.0) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (MIT OR Zlib OR Apache-2.0) AND (Unlicense OR MIT)
@@ -47,8 +47,11 @@ Suggests:       scrot
 Recommends:     xdg-utils
 
 %description
-Shaya lives as an overlay on desktop and gives you instant access to AI chat,
-voice transcription, screenshots, meeting recording and analysis.
+Shaya lives as an overlay on the desktop: AI chat, voice transcription,
+screenshots, meeting recording and analysis. Conversations, meetings and notes
+stay in a local database, sorted by project, along with the memory you
+accepted. All of it is searchable, and other agents such as Claude Code and
+Codex read it over MCP.
 
 Bring your own API key for Anthropic, OpenAI or Groq, or chat with a local
 model through any OpenAI-compatible server. There is no account and no Shaya

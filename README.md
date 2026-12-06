@@ -3,7 +3,7 @@
 
 # Shaya
 
-**AI assistant overlay for Linux with cloud or local models. Native GTK4, Rust, Wayland.**
+**AI overlay agent for Linux with a local memory. Native GTK4, Rust, Wayland.**
 
 [![Rust](https://img.shields.io/badge/rust-1.89-orange?logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/github/license/AshBuk/Shaya)](LICENSE)
@@ -16,7 +16,7 @@
 
 </div>
 
-Shaya lives as an overlay on desktop and gives you instant access to AI chat, voice transcription, screenshots, meeting recording & analysis. Use a cloud provider with your own key or a model running on your machine. A fast and quiet tool during deep work.
+Shaya lives as an overlay on the desktop: AI chat, voice transcription, screenshots, meeting recording and analysis, with a cloud provider and your own key or a model on your machine. Conversations, meetings and notes stay in a local database, sorted by project, along with the memory you accepted. All of it is searchable, and other agents such as Claude Code and Codex read it over MCP. A fast and quiet tool during deep work.
 
 On Wayland it runs as a compositor overlay.
 
@@ -93,6 +93,10 @@ codex mcp add shaya-work -- shaya mcp --project Work
 ```
 
 Checked with Claude Code 2.1.337 and Codex 0.174.0. Without `--project` the server reads Personal, and `--include-personal` adds Personal to the named projects. Access is checked on every call, so turning it off takes effect at once. The agent may send what it reads to its AI provider.
+
+## Roadmap
+
+Shaya's own agent. It will run a task in steps over the same memory, with the tools MCP gives other agents today and work in a project folder. Cloud or local model.
 
 ## ✦ Installation
 

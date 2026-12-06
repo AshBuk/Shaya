@@ -11,11 +11,14 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
   <name>Shaya</name>
-  <summary>Native AI assistant for Linux, built with Rust and GTK4</summary>
+  <summary>AI overlay agent for Linux with a local memory</summary>
   <description>
     <p>
-      Shaya lives as an overlay on desktop and gives you instant access to AI chat,
-      voice transcription, screenshots, meeting recording and analysis.
+      Shaya lives as an overlay on the desktop: AI chat, voice transcription,
+      screenshots, meeting recording and analysis. Conversations, meetings and
+      notes stay in a local database, sorted by project, along with the memory
+      you accepted. All of it is searchable, and other agents such as Claude Code
+      and Codex read it over MCP.
     </p>
     <p>
       Bring your own API key for Anthropic, OpenAI or Groq, or chat with a local
@@ -31,6 +34,8 @@
       <li>Meeting recorder with transcription and AI analysis</li>
       <li>Live assistant that listens to a call and suggests what to say</li>
       <li>Prompt library, notes and searchable conversation history</li>
+      <li>Projects with a local searchable database and memory you approve</li>
+      <li>MCP server for Claude Code, Codex and other agents</li>
       <li>Show or hide with any shortcut set in your desktop or compositor</li>
     </ul>
   </description>
