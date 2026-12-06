@@ -254,6 +254,8 @@ async fn screenshot_for(requests: Rc<Requests>, request: Request) -> Reply {
 
 /// The whole screen, scaled down, with no area to pick: the user has already
 /// allowed it. `None` when the desktop's own permission dialog was declined.
+/// That dialog comes only on the first capture, and a cancelled request does
+/// not close it: xdg-desktop-portal 1.20 holds the lock its Close needs.
 async fn take() -> Result<Option<Screenshot>> {
     let screenshot = if capture::requires_async_portal() {
         capture::take_screenshot_async(false).await?
