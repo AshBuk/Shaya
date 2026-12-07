@@ -259,13 +259,21 @@ pub fn open(path: &Path) -> Result<Connection> {
         utils::ensure_private_dir(dir)
             .with_context(|| format!("Failed to create {}", dir.display()))?;
     }
-    // SQLite creates the -wal and -shm files with the mode of this one.
-    OpenOptions::new()
-        .create(true)
-        .append(true)
+    // SQLite creates the -wal and -shm files with the mode of this one. Only a
+    // new file is opened here: closing any descriptor of a database drops the
+    // locks of every connection in this process, and another process closing
+    // its connection would then delete the WAL these connections still use.
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("Failed to create {}", path.display()))?;
+    {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(e).with_context(|| format!("Failed to create {}", path.display()));
+        }
+        _ => {}
+    }
 
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
