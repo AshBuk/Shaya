@@ -410,16 +410,23 @@ pub fn analyze(
         bail!("The meeting has no transcript");
     }
 
-    let system_prompt = "You are a meeting analyst. Analyze the following meeting transcript and provide:\n\
-        1. **Summary** — brief overview of the meeting\n\
-        2. **Key Decisions** — list of decisions made\n\
-        3. **Action Items** — tasks assigned with responsible parties if mentioned\n\
-        4. **Follow-ups** — topics that need further discussion\n\
-        Be concise and structured. Use markdown formatting.";
+    let system_prompt = "You analyze a transcript made by speech recognition. It can be a meeting, \
+        a call, a talk, a lecture, an interview or a note spoken by one person. Expect recognition \
+        errors: read unclear words by context and do not quote obvious mistakes. \
+        Lines marked [Mic] are the user. Lines marked [System] are what their computer played: \
+        other participants or a recording.\n\n\
+        Write in the language of the transcript. Start with a short summary: what the recording is \
+        and its main points. Then add only the sections the content supports:\n\
+        - Decisions: what the participants agreed on.\n\
+        - Action items: who does what, with the deadline if one was said.\n\
+        - Open questions: what was left unresolved.\n\
+        For a talk or a lecture, list its key ideas and facts instead.\n\
+        Never invent decisions, tasks, names or dates that are not in the transcript. \
+        Use markdown headings and lists.";
 
     let messages = vec![Message {
         role: Role::User,
-        content: format!("Analyze this meeting transcript:\n\n{}", transcript),
+        content: format!("Transcript:\n\n{transcript}"),
         image: None,
     }];
 

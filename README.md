@@ -16,13 +16,15 @@
 
 </div>
 
-Shaya lives as an overlay on the desktop: AI chat, voice transcription, screenshots, meeting recording and analysis, with a cloud provider and your own key or a model on your machine. Conversations, meetings and notes stay in a local database, sorted by project, along with the memory you accepted. All of it is searchable, and other agents such as Claude Code and Codex read it over MCP. A fast and quiet tool during deep work.
+Shaya lives as an overlay on the desktop: the data stays in a local database, sorted by project, along with the memory you accepted. 
+
+All of it is searchable, and other agents such as Claude Code and Codex read it over MCP.
 
 On Wayland it runs as a compositor overlay.
 
 One Rust binary, pure GTK4.
 
-https://github.com/user-attachments/assets/f784e2ab-19d0-4e37-95b7-e8a60eb7ab86
+https://github.com/user-attachments/assets/76e52bc2-3849-41db-b4b9-4a74916a98b7
 
 ## Features
 
@@ -125,21 +127,11 @@ sudo dnf install shaya
 
 Audio and screenshots use system tools, listed in [CONTRIBUTING](CONTRIBUTING.md#system-tools-at-runtime). To build from source, see [CONTRIBUTING](CONTRIBUTING.md#build).
 
-## Recording Other People
-
-Tell the participants before you record a meeting or capture system audio. Laws differ by country, and some require consent from everyone on the call.
-
 ## Documentation
 
 - [CONTRIBUTING](CONTRIBUTING.md): build, system tools, checks before a pull request
 - [Overlay Guide](docs/OVERLAY_GUIDE.md): compositor setup and screen sharing
 
-## ✦ Apache-2.0 [LICENSE](LICENSE)
-
----
-
-Sharing with the community for privacy-conscious Linux users.
-
-Link back to this repo and ⭐ it if it helped you.
+## Apache-2.0 [LICENSE](LICENSE)
 
 [![Sponsor](https://img.shields.io/badge/Sponsor-💖-pink?style=for-the-badge&logo=github)](https://github.com/sponsors/AshBuk) [![PayPal](https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/donate/?hosted_button_id=R3HZH8DX7SCJG)
