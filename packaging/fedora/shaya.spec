@@ -9,7 +9,7 @@
 %global app_id io.github.ashbuk.shaya
 
 Name:           shaya
-Version:        0.3.0
+Version:        0.3.1
 Release:        1%{?dist}
 Summary:        AI overlay agent for Linux with a local memory
 SourceLicense:  Apache-2.0
@@ -89,6 +89,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xm
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 
 %changelog
+* Mon Dec 07 2026 Asher Buk <AshBuk@users.noreply.github.com> - 0.3.1-1
+- Fixes a hidden chat reply, lost writes while agents use MCP and the analysis of talks
+
 * Sun Dec 06 2026 Asher Buk <AshBuk@users.noreply.github.com> - 0.3.0-1
 - Projects with a local database and memory, MCP server for other agents
 
