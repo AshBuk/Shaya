@@ -16,13 +16,9 @@
 
 </div>
 
-Shaya lives as an overlay on the desktop: the data stays in a local database, sorted by project, along with the memory you accepted. 
+Shaya keeps your conversations, meetings and notes in a local database, sorted by project, along with the memory you accepted. All of it is searchable, and other agents such as Claude Code and Codex read it over MCP.
 
-All of it is searchable, and other agents such as Claude Code and Codex read it over MCP.
-
-On Wayland it runs as a compositor overlay.
-
-One Rust binary, pure GTK4.
+It stays on top of other windows on Wayland `wlr-layer-shell` compositors: Hyprland, Sway, KDE Plasma 6, COSMIC and others. GNOME shows it as a normal window. One Rust binary.
 
 https://github.com/user-attachments/assets/76e52bc2-3849-41db-b4b9-4a74916a98b7
 
