@@ -1,6 +1,6 @@
 # Overlay and Screen Sharing
 
-Shaya runs as an overlay above your other windows. Whether people see it when you share your screen depends on the compositor. This guide covers how the overlay behaves and how to keep your chat and notes off a shared screen.
+Shaya runs as an overlay above your other windows. This guide covers the setup for each compositor and how to keep private chats out of a screen share.
 
 ## Toggle shortcut
 
@@ -22,8 +22,8 @@ The AppImage answers to the same command once it is on your `PATH` as `shaya`, s
 | Area | Behavior |
 |---|---|
 | Always on top | Automatic through the `wlr-layer-shell` Overlay layer |
-| Alt+Tab | Hidden on `wlr-layer-shell` compositors |
-| D-Bus | No bus name: `NON_UNIQUE` flag, with a file lock for the single instance |
+| Alt+Tab | Not listed, a layer surface is not a regular window |
+| Single instance | A file lock in `$XDG_RUNTIME_DIR/shaya` |
 | Screen capture | Depends on the compositor, see below |
 
 Compositors with `wlr-layer-shell` include Hyprland, Sway, KDE Plasma 6, COSMIC, river, labwc and wayfire.
