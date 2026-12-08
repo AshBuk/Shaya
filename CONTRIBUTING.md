@@ -59,8 +59,8 @@ To start from a clean state, remove `~/.config/shaya` and `~/.local/share/shaya`
 |---|---|
 | Settings, API keys, prompts | `$XDG_CONFIG_HOME/shaya/settings.json` |
 | Projects, conversations, notes, meeting transcripts and analysis, memory, the search index | `$XDG_DATA_HOME/shaya/shaya.db`, with `-wal` and `-shm` beside it |
-| Meeting audio | `$XDG_DATA_HOME/shaya/meetings/`, one directory per meeting |
-| Lock, capture socket, temporary audio and screenshots, debug log | `$XDG_RUNTIME_DIR/shaya/`, or `~/.cache/shaya` without `XDG_RUNTIME_DIR` |
+| Meeting audio, and in `chunks/` its parts and their text until the transcription succeeds | `$XDG_DATA_HOME/shaya/meetings/`, one directory per meeting |
+| Lock, capture socket, temporary audio and screenshots, debug log | `$XDG_RUNTIME_DIR/shaya/`, or `$XDG_CACHE_HOME/shaya/` without `XDG_RUNTIME_DIR` |
 
 Directories are created with mode `0700` and files with user text with `0600`. The overlay and every `shaya mcp` process open the database on their own; SQLite in WAL mode orders their writes.
 
