@@ -20,7 +20,7 @@ Shaya keeps your conversations, meetings and notes in a local database, sorted b
 
 It stays on top of other windows on Wayland `wlr-layer-shell` compositors: Hyprland, Sway, KDE Plasma 6, COSMIC and others. GNOME shows it as a normal window. One Rust binary.
 
-https://github.com/user-attachments/assets/76e52bc2-3849-41db-b4b9-4a74916a98b7
+https://github.com/user-attachments/assets/5290102d-3ab1-4cd9-8871-e59ec316c824
 
 ## Features
 
