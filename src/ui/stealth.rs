@@ -15,48 +15,38 @@ use super::store::Store;
 use super::{header, layer_shell, theme, views};
 use crate::core::lock;
 use adw::prelude::*;
-use gtk4::gio::{self, ApplicationFlags};
+use gtk4::gio;
 use gtk4::{ApplicationWindow, Box as GtkBox, GestureDrag, Orientation, Overlay, glib};
 use libadwaita as adw;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 const APP_ID: &str = "io.github.ashbuk.shaya";
 
-// Global references for SIGUSR1 handler
-thread_local! {
-    static MAIN_WINDOW: RefCell<Option<ApplicationWindow>> = const { RefCell::new(None) };
-    static MAIN_STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
-    static WINDOW_HIDDEN: Cell<bool> = const { Cell::new(false) };
-}
-
 /// Run the stealth window application
 pub fn run() -> anyhow::Result<()> {
-    // Check for existing instance (no D-Bus, use lock file)
-    let Some(_instance_lock) = lock::acquire()? else {
-        tracing::info!("Another instance is running, signaled to show window");
-        return Ok(());
+    let app = adw::Application::builder().application_id(APP_ID).build();
+
+    // The first launch builds the window. A later one reaches this instance
+    // over D-Bus and toggles it.
+    app.connect_activate(|app| match app.lookup_action("toggle") {
+        Some(toggle) => toggle.activate(None),
+        None => build_ui(app, Store::load()),
+    });
+
+    app.register(gio::Cancellable::NONE)?;
+    let _instance_lock = if app.is_remote() {
+        None
+    } else {
+        let Some(lock) = lock::acquire()? else {
+            tracing::warn!("Shaya is already running without the D-Bus name");
+            return Ok(());
+        };
+        Some(lock)
     };
 
-    // NON_UNIQUE: no D-Bus name, the file lock keeps a single instance
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .flags(ApplicationFlags::NON_UNIQUE)
-        .build();
-
-    app.connect_activate(|app| build_ui(app, Store::load()));
-
-    // SIGUSR1 handler: toggle window visibility
     #[cfg(unix)]
     {
-        glib::unix_signal_add_local(nix::libc::SIGUSR1, || {
-            MAIN_WINDOW.with(|w| {
-                if let Some(window) = w.borrow().as_ref() {
-                    toggle_window(window);
-                }
-            });
-            glib::ControlFlow::Continue
-        });
         // A logout or `kill` ends the app the way Quit does, so pending changes are saved.
         for signal in [nix::libc::SIGTERM, nix::libc::SIGINT] {
             let app = app.clone();
@@ -95,13 +85,9 @@ fn build_ui(app: &adw::Application, store: Store) {
     // Set minimum window size (allows flexible resizing)
     window.set_size_request(300, 250);
 
-    // Store for SIGUSR1 handler
-    MAIN_WINDOW.with(|w| *w.borrow_mut() = Some(window.clone()));
-    MAIN_STORE.with(|s| *s.borrow_mut() = Some(store.clone()));
-
     // Initialize layer-shell (stealth mode)
     layer_shell::init(&window, &store.state().settings);
-    install_window_actions(app, &window);
+    install_window_actions(app, &window, &store);
     super::capture_requests::serve(&window, store.clone());
 
     // Apply saved appearance settings
@@ -158,8 +144,14 @@ fn build_ui(app: &adw::Application, store: Store) {
     window.present();
 }
 
-/// Hide and quit, for the header and the menu.
-fn install_window_actions(app: &adw::Application, window: &ApplicationWindow) {
+/// Hide and quit, for the header and the menu, and `app.toggle` for a second
+/// launch and `gapplication action`.
+fn install_window_actions(app: &adw::Application, window: &ApplicationWindow, store: &Store) {
+    let toggle = gio::SimpleAction::new("toggle", None);
+    let (window_c, store_c) = (window.clone(), store.clone());
+    toggle.connect_activate(move |_, _| toggle_window(&window_c, &store_c));
+    app.add_action(&toggle);
+
     let hide = gio::SimpleAction::new("hide", None);
     let window_c = window.clone();
     hide.connect_activate(move |_, _| hide_window(&window_c));
@@ -321,14 +313,12 @@ fn apply_color_scheme(is_dark: bool) {
 
 /// Hide window (set_visible works on both layer-shell and GNOME)
 fn hide_window(window: &ApplicationWindow) {
-    WINDOW_HIDDEN.with(|h| h.set(true));
     tracing::info!("Hiding window");
     window.set_visible(false);
 }
 
 /// Show window: layer-shell re-applies margins, GNOME relies on compositor positioning
-fn show_window(window: &ApplicationWindow) {
-    WINDOW_HIDDEN.with(|h| h.set(false));
+fn show_window(window: &ApplicationWindow, store: &Store) {
     tracing::info!("Showing window");
     window.set_visible(true);
 
@@ -337,26 +327,21 @@ fn show_window(window: &ApplicationWindow) {
     {
         use gtk4_layer_shell::LayerShell;
         if window.is_layer_window() {
-            MAIN_STORE.with(|s| {
-                if let Some(store) = s.borrow().as_ref() {
-                    let settings = &store.state().settings;
-                    layer_shell::place(window, settings.window_x, settings.window_y);
-                }
-            });
+            let settings = &store.state().settings;
+            layer_shell::place(window, settings.window_x, settings.window_y);
         }
     }
 
     window.present();
 }
 
-/// Toggle window visibility (called by SIGUSR1 on re-run)
-fn toggle_window(window: &ApplicationWindow) {
-    let hidden = WINDOW_HIDDEN.with(|h| h.get());
+/// Toggle window visibility
+fn toggle_window(window: &ApplicationWindow, store: &Store) {
     // The overlay stays above everything. A normal window can sit behind others,
     // so the first press brings it up and the next one hides it.
     let behind = !is_layer_window(window) && !window.is_active();
-    if hidden || behind {
-        show_window(window);
+    if !window.is_visible() || behind {
+        show_window(window, store);
     } else {
         hide_window(window);
     }
