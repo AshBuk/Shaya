@@ -15,6 +15,8 @@ bindsym $mod+a exec shaya
 
 On KDE and GNOME, add a custom shortcut with the command `shaya` in the keyboard settings. Ctrl+Q quits.
 
+A second `shaya` reaches the running one over D-Bus, and `gapplication action io.github.ashbuk.shaya toggle` does the same.
+
 The AppImage answers to the same command once it is on your `PATH` as `shaya`, see [Install](../README.md#install). Otherwise bind the key to the full path of the file.
 
 ## What the overlay does
@@ -23,7 +25,7 @@ The AppImage answers to the same command once it is on your `PATH` as `shaya`, s
 |---|---|
 | Always on top | Automatic through the `wlr-layer-shell` Overlay layer |
 | Alt+Tab | Not listed, a layer surface is not a regular window |
-| Single instance | A file lock in `$XDG_RUNTIME_DIR/shaya` |
+| Single instance | The name `io.github.ashbuk.shaya` on the session bus, and a file lock in `$XDG_RUNTIME_DIR/shaya` |
 | Screen capture | Depends on the compositor, see below |
 
 Compositors with `wlr-layer-shell` include Hyprland, Sway, KDE Plasma 6, COSMIC, river, labwc and wayfire.
