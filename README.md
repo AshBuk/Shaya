@@ -16,9 +16,9 @@
 
 </div>
 
-Shaya keeps your conversations, meetings and notes in a local database, sorted by project, along with the memory you accepted. All of it is searchable, and other agents such as Claude Code and Codex read it over MCP.
+Shaya stays on top of other windows on Wayland `wlr-layer-shell` compositors: Hyprland, Sway, KDE Plasma 6, COSMIC and others. GNOME shows it as a normal window. One Rust binary.
 
-It stays on top of other windows on Wayland `wlr-layer-shell` compositors: Hyprland, Sway, KDE Plasma 6, COSMIC and others. GNOME shows it as a normal window. One Rust binary.
+It keeps your conversations, meetings and notes in a local database, sorted by project, along with the memory you accepted. All of it is searchable, and other agents such as Claude Code and Codex read it over MCP.
 
 https://github.com/user-attachments/assets/5290102d-3ab1-4cd9-8871-e59ec316c824
 
@@ -54,7 +54,7 @@ Requests go straight from Shaya to the provider, with your own key.
 | Anthropic | yes | no |
 | OpenAI-compatible server | yes | no |
 
-Voice capture, meetings and Live Assistant need speech-to-text, so they take a Groq or OpenAI key. Groq is recommended for STT and fast responses.
+Voice capture, meetings and Live Assistant need speech-to-text, so they take a Groq or OpenAI key.
 
 ### Local models
 
@@ -121,7 +121,7 @@ sudo dnf copr enable ashbuk/shaya
 sudo dnf install shaya
 ```
 
-Audio and screenshots use system tools, listed in [CONTRIBUTING](CONTRIBUTING.md#system-tools-at-runtime). To build from source, see [CONTRIBUTING](CONTRIBUTING.md#build).
+To build from source, see [CONTRIBUTING](CONTRIBUTING.md#build).
 
 ## Documentation
 
