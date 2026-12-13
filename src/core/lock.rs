@@ -4,20 +4,17 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! Single-instance lock without D-Bus
+//! Single-instance guard behind D-Bus
 //!
-//! STEALTH: Uses a file lock instead of D-Bus activation to prevent
-//! duplicate instances while keeping the app invisible in service lists.
-//!
-//! The kernel releases the lock when the process dies, so a stale file cannot
-//! point at an unrelated process. A second instance sends SIGUSR1 to the PID
-//! stored by the lock holder, then exits.
+//! The application name on the session bus keeps one instance and forwards a
+//! second launch to it. GIO runs every launch as the first one when there is no
+//! session bus, and a build older than the bus name holds none: this file lock
+//! still keeps the second instance from starting. The kernel releases it when
+//! the process dies.
 
 use crate::core::utils;
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -26,20 +23,13 @@ pub struct InstanceLock {
     _file: File,
 }
 
-/// Returns the lock when this is the first instance.
-/// Returns `None` after signaling the instance that is already running.
-pub fn acquire() -> anyhow::Result<Option<InstanceLock>> {
-    let path = utils::runtime_dir()?.join("shaya.lock");
-    let lock = try_acquire(&path)?;
-    if lock.is_none() {
-        signal_running_instance(&path);
-    }
-    Ok(lock)
+/// Returns the lock when no other instance holds it.
+pub fn acquire() -> io::Result<Option<InstanceLock>> {
+    try_acquire(&utils::runtime_dir()?.join("shaya.lock"))
 }
 
 fn try_acquire(path: &Path) -> io::Result<Option<InstanceLock>> {
-    let mut file = OpenOptions::new()
-        .read(true)
+    let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
@@ -47,28 +37,9 @@ fn try_acquire(path: &Path) -> io::Result<Option<InstanceLock>> {
         .open(path)?;
 
     match file.try_lock() {
-        Ok(()) => {
-            file.set_len(0)?;
-            file.write_all(std::process::id().to_string().as_bytes())?;
-            tracing::debug!("Lock acquired: {:?}", path);
-            Ok(Some(InstanceLock { _file: file }))
-        }
+        Ok(()) => Ok(Some(InstanceLock { _file: file })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
-    }
-}
-
-fn signal_running_instance(path: &Path) {
-    let pid = fs::read_to_string(path)
-        .ok()
-        .and_then(|content| content.trim().parse::<i32>().ok());
-    let Some(pid) = pid else {
-        tracing::warn!("Shaya is starting in another process, no window to toggle yet");
-        return;
-    };
-    tracing::info!("Shaya already running (PID: {}), sending show signal", pid);
-    if let Err(e) = kill(Pid::from_raw(pid), Signal::SIGUSR1) {
-        tracing::warn!("Failed to signal running instance: {}", e);
     }
 }
 
@@ -87,20 +58,5 @@ mod tests {
 
         drop(first);
         assert!(try_acquire(&path).unwrap().is_some());
-    }
-
-    #[test]
-    fn stale_pid_from_a_dead_process_does_not_block_startup() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("shaya.lock");
-        fs::write(&path, "1").unwrap();
-
-        let lock = try_acquire(&path).unwrap();
-
-        assert!(lock.is_some());
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            std::process::id().to_string()
-        );
     }
 }
