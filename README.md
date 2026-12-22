@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/5290102d-3ab1-4cd9-8871-e59ec316c824
 | **Voice Capture** | Record microphone or system audio, automatic transcription |
 | **Screenshots** | Full screen or area selection, auto-attached to chat as context |
 | **Meeting Recorder** | Capture mic + system audio, transcribe, get AI analysis |
-| **Live Assistant** | Listens to a call, transcribes it in short chunks and suggests what to say when a question comes up |
+| **Live Assistant** | Transcribes a call in short chunks and drafts an answer when a question comes up |
 | **Prompt Library** | Manage and switch system prompts for different scenarios |
 | **Notes** | Markdown notes with live preview, stored with the rest of your text |
 | **Conversation History** | Browse, continue, or delete past sessions |

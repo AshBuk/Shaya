@@ -32,7 +32,7 @@
       <li>Microphone or system audio recording with automatic transcription</li>
       <li>Full screen or area screenshots attached to the chat as context</li>
       <li>Meeting recorder with transcription and AI analysis</li>
-      <li>Live assistant that listens to a call and suggests what to say</li>
+      <li>Live assistant that transcribes a call and drafts answers to questions</li>
       <li>Prompt library, notes and searchable conversation history</li>
       <li>Projects with a local searchable database and memory you approve</li>
       <li>MCP server for Claude Code, Codex and other agents</li>
