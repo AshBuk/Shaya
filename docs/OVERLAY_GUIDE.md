@@ -49,7 +49,7 @@ Linux has no standard protocol to exclude a window from capture. Assume the over
 **Hyprland:** a layer rule blacks out Shaya in screenshots and screen sharing. Add this to `hyprland.lua` (Hyprland 0.55 or later):
 
 ```lua
-hl.layer_rule({ match = { namespace = "shaya-stealth" }, no_screen_share = true })
+hl.layer_rule({ match = { namespace = "shaya-privacy" }, no_screen_share = true })
 ```
 
 ## Recording other people

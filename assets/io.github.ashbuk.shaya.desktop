@@ -14,10 +14,10 @@ Exec=shaya
 Icon=io.github.ashbuk.shaya
 Terminal=false
 Categories=Utility;
-Keywords=ai;assistant;agent;stealth;privacy;meeting;memory;mcp;
+Keywords=ai;assistant;agent;overlay;privacy;meeting;memory;mcp;
 
-# Stealth mode: no startup notification
+# Privacy mode: no startup notification
 StartupNotify=false
 
-# STEALTH: No notification integration (visible in screen share)
+# Privacy mode: No notification integration (visible in screen share)
 X-GNOME-UsesNotifications=false

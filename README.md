@@ -41,7 +41,7 @@ https://github.com/user-attachments/assets/5290102d-3ab1-4cd9-8871-e59ec316c824
 | **Quick Toggle** | Running `shaya` again shows or hides the window, see [OVERLAY_GUIDE](docs/OVERLAY_GUIDE.md#toggle-shortcut) |
 | **Privacy** | BYOK (bring your own key): no account and no Shaya servers. Requests go directly to the provider you choose or to a server you run, everything else stays on your machine |
 | **Models** | Pick from the built-in list or enter any model ID. A text model can pass images to a model of any cloud provider |
-| **Stealth Mode** | Wayland overlay. Hiding from screen capture depends on the compositor, see [OVERLAY_GUIDE](docs/OVERLAY_GUIDE.md) |
+| **Privacy Overlay** | A compositor rule can keep your notes and chats off a shared screen, on Hyprland for example. It is not on by default, see [OVERLAY_GUIDE](docs/OVERLAY_GUIDE.md#keeping-shaya-off-a-shared-screen) |
 
 ## Providers
 

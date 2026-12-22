@@ -4,7 +4,7 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! UI Views for the unified stealth window
+//! UI Views for the unified privacy overlay window
 
 pub mod chat;
 pub mod history;

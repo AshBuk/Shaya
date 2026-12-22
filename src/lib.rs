@@ -13,7 +13,7 @@ mod core;
 mod mcp;
 mod ui;
 
-pub use ui::stealth;
+pub use ui::privacy_overlay;
 
 /// Run the overlay, or with `mcp` the MCP server for external agents
 pub fn run() {
@@ -34,8 +34,8 @@ pub fn run() {
     tracing_subscriber::fmt::init();
     tracing::info!("Starting Shaya");
 
-    if let Err(e) = stealth::run() {
-        tracing::error!("Failed to start stealth UI: {}", e);
+    if let Err(e) = privacy_overlay::run() {
+        tracing::error!("Failed to start the overlay: {}", e);
         std::process::exit(1);
     }
 }

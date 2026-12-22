@@ -4,10 +4,10 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! Layer-shell initialization for stealth mode.
+//! Layer-shell initialization for privacy mode.
 //!
-//! Uses wlr-layer-shell protocol with namespace "shaya-stealth".
-//! Compositor rules can target this namespace for stealth behavior.
+//! Uses wlr-layer-shell protocol with namespace "shaya-privacy".
+//! Compositor rules can target this namespace for screen share behavior.
 //!
 //! See docs/OVERLAY_GUIDE.md for compositor configuration.
 
@@ -15,7 +15,7 @@ use crate::core::state::Settings;
 use gtk4::ApplicationWindow;
 use std::cell::Cell;
 
-/// Initialize layer-shell for stealth mode
+/// Initialize layer-shell for privacy mode
 ///
 /// Layer-shell alone does not hide the window from capture. Whether it appears in
 /// screenshots and screen sharing depends on the compositor, see docs/OVERLAY_GUIDE.md.
@@ -24,7 +24,7 @@ pub fn init(window: &ApplicationWindow, settings: &Settings) {
     use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
     if let Some(reason) = unsupported() {
-        tracing::warn!("{reason}; stealth mode requires Wayland with wlr-layer-shell support");
+        tracing::warn!("{reason}; privacy mode requires Wayland with wlr-layer-shell support");
         apply_fallback(window);
         return;
     }
@@ -52,9 +52,9 @@ pub fn init(window: &ApplicationWindow, settings: &Settings) {
     window.set_margin(Edge::Top, settings.window_y);
     fit(window, Visible::Window);
 
-    window.set_namespace(Some("shaya-stealth"));
+    window.set_namespace(Some("shaya-privacy"));
 
-    tracing::info!("Stealth mode enabled (layer-shell: Overlay, keyboard=OnDemand)");
+    tracing::info!("Privacy overlay enabled (layer-shell: Overlay, keyboard=OnDemand)");
 }
 
 /// Why layer-shell cannot be used here, `None` when it can
@@ -96,7 +96,7 @@ pub fn init_popup(window: &gtk4::Window, focus: bool) -> bool {
     });
     window.set_anchor(Edge::Top, true);
     window.set_margin(Edge::Top, 48);
-    window.set_namespace(Some("shaya-stealth"));
+    window.set_namespace(Some("shaya-privacy"));
     true
 }
 
@@ -204,11 +204,13 @@ fn clamp(pos: i32, window: i32, visible: Visible, monitor: i32) -> i32 {
 ///
 /// On GNOME/X11 we cannot make window always-on-top programmatically.
 /// Window behaves as normal GTK4 window with manual control.
-/// Pseudo-stealth: share a specific window (not entire screen) to hide overlay.
+/// Partial privacy: share a specific window (not entire screen) to hide overlay.
 #[cfg(target_os = "linux")]
 fn apply_fallback(_window: &ApplicationWindow) {
     tracing::info!("Fallback mode: normal window (GNOME/X11)");
-    tracing::info!("Tip: Share a specific window (not entire screen) for pseudo-stealth");
+    tracing::info!(
+        "Tip: Share a specific window (not entire screen) to keep the overlay out of it"
+    );
 }
 
 /// Stub for non-Linux platforms

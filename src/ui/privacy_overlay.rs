@@ -4,9 +4,9 @@
 //
 // https://github.com/AshBuk/Shaya
 
-//! Stealth Window - GTK4 + Layer-Shell
+//! Privacy overlay window - GTK4 + Layer-Shell
 //!
-//! Single-instance window with layer-shell namespace "shaya-stealth".
+//! Single-instance window with layer-shell namespace "shaya-privacy".
 //! Configure compositor rules to control screen share visibility.
 //!
 //! See docs/OVERLAY_GUIDE.md for setup.
@@ -23,7 +23,7 @@ use std::rc::Rc;
 
 const APP_ID: &str = "io.github.ashbuk.shaya";
 
-/// Run the stealth window application
+/// Run the privacy overlay window application
 pub fn run() -> anyhow::Result<()> {
     let app = adw::Application::builder().application_id(APP_ID).build();
 
@@ -85,7 +85,7 @@ fn build_ui(app: &adw::Application, store: Store) {
     // Set minimum window size (allows flexible resizing)
     window.set_size_request(300, 250);
 
-    // Initialize layer-shell (stealth mode)
+    // Initialize layer-shell (privacy mode)
     layer_shell::init(&window, &store.state().settings);
     install_window_actions(app, &window, &store);
     super::capture_requests::serve(&window, store.clone());
