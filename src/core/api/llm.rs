@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn output_limit_field_depends_on_provider() {
         let messages = [user_message("hi")];
-        let openai = LlmClient::new(AiProvider::OpenAI, "k", "gpt-6.1-sol");
+        let openai = LlmClient::new(AiProvider::OpenAI, "k", "gpt-6.2-sol");
         let groq = LlmClient::new(AiProvider::Groq, "k", "openai/gpt-oss-120b");
 
         let openai_body = openai.openai_body(&messages, "", ChatOptions::default());
@@ -543,8 +543,8 @@ mod tests {
             ..ChatOptions::default()
         };
         let messages = [user_message("hi")];
-        let openai = LlmClient::new(AiProvider::OpenAI, "k", "gpt-6.1-sol");
-        let anthropic = LlmClient::new(AiProvider::Anthropic, "k", "claude-sonnet-5-5");
+        let openai = LlmClient::new(AiProvider::OpenAI, "k", "gpt-6.2-sol");
+        let anthropic = LlmClient::new(AiProvider::Anthropic, "k", "claude-sonnet-5-6");
 
         assert_eq!(
             openai.openai_body(&messages, "", options)["max_completion_tokens"],
@@ -563,7 +563,7 @@ mod tests {
             anthropic_low_effort: true,
             ..ChatOptions::default()
         };
-        let sonnet = LlmClient::new(AiProvider::Anthropic, "k", "claude-sonnet-5-5");
+        let sonnet = LlmClient::new(AiProvider::Anthropic, "k", "claude-sonnet-5-6");
         let haiku = LlmClient::new(AiProvider::Anthropic, "k", "claude-haiku-5-5");
 
         let sonnet_body = sonnet.anthropic_body(&messages, "", options);

@@ -50,17 +50,17 @@ pub const GROQ_MODELS: &[ModelInfo] = &[
 
 // --- OpenAI ---
 
-pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.1-sol";
+pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.2-sol";
 
 pub const OPENAI_MODELS: &[ModelInfo] = &[
     ModelInfo {
-        id: "gpt-6-astra",
-        display_name: "GPT-6 Astra",
+        id: "gpt-6.3-astra",
+        display_name: "GPT-6.3 Astra",
         supports_vision: true,
     },
     ModelInfo {
-        id: "gpt-6.1-sol",
-        display_name: "GPT-6.1 Sol",
+        id: "gpt-6.2-sol",
+        display_name: "GPT-6.2 Sol",
         supports_vision: true,
     },
     ModelInfo {
@@ -77,22 +77,22 @@ pub const OPENAI_MODELS: &[ModelInfo] = &[
 
 // --- Anthropic ---
 
-pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-6";
 
 pub const ANTHROPIC_MODELS: &[ModelInfo] = &[
     ModelInfo {
-        id: "claude-fable-5-1",
-        display_name: "Claude Fable 5.1",
+        id: "claude-fable-5-2",
+        display_name: "Claude Fable 5.2",
         supports_vision: true,
     },
     ModelInfo {
-        id: "claude-opus-5-5",
-        display_name: "Claude Opus 5.5",
+        id: "claude-opus-5-6",
+        display_name: "Claude Opus 5.6",
         supports_vision: true,
     },
     ModelInfo {
-        id: "claude-sonnet-5-5",
-        display_name: "Claude Sonnet 5.5",
+        id: "claude-sonnet-5-6",
+        display_name: "Claude Sonnet 5.6",
         supports_vision: true,
     },
     ModelInfo {
@@ -143,7 +143,7 @@ pub const OPENAI_STT_MODELS: &[SttModelInfo] = &[
 // --- Migration ---
 
 /// Bump when `LEGACY_MODELS` grows, so saved settings migrate once more.
-pub const MODEL_CATALOG_VERSION: u32 = 1;
+pub const MODEL_CATALOG_VERSION: u32 = 2;
 
 /// IDs from earlier catalogs. Saved settings move off them once, so a user who enters
 /// one of them again as a custom ID keeps it.
@@ -161,6 +161,11 @@ pub const LEGACY_MODELS: &[&str] = &[
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-haiku-4-5",
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
 ];
 
 // --- Helpers ---
