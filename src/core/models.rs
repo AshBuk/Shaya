@@ -121,24 +121,10 @@ pub const GROQ_STT_MODELS: &[SttModelInfo] = &[
 
 pub const DEFAULT_OPENAI_STT_MODEL: &str = "gpt-transcribe";
 
-pub const OPENAI_STT_MODELS: &[SttModelInfo] = &[
-    SttModelInfo {
-        id: "gpt-transcribe",
-        display_name: "GPT Transcribe",
-    },
-    SttModelInfo {
-        id: "gpt-4o-transcribe",
-        display_name: "GPT-4o Transcribe",
-    },
-    SttModelInfo {
-        id: "gpt-4o-mini-transcribe",
-        display_name: "GPT-4o Mini Transcribe",
-    },
-    SttModelInfo {
-        id: "whisper-1",
-        display_name: "Whisper-1",
-    },
-];
+pub const OPENAI_STT_MODELS: &[SttModelInfo] = &[SttModelInfo {
+    id: "gpt-transcribe",
+    display_name: "GPT Transcribe",
+}];
 
 // --- Migration ---
 
@@ -166,6 +152,9 @@ pub const LEGACY_MODELS: &[&str] = &[
     "claude-fable-5-1",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
+    "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe",
+    "whisper-1",
 ];
 
 // --- Helpers ---

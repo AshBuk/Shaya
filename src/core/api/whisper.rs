@@ -70,7 +70,7 @@ impl WhisperClient {
         Ok(text)
     }
 
-    /// Whisper models return segment timestamps; gpt-4o transcription models do not.
+    /// Whisper models return segment timestamps; `gpt-transcribe` does not.
     pub fn has_timestamps(&self) -> bool {
         self.model.starts_with("whisper")
     }
